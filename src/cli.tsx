@@ -4,7 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { render } from 'ink'
 import { Agent, MODE_LABEL, type Answer } from './agent.js'
-import { loadConfig, resolveModel, saveConfig } from './config.js'
+import { loadConfig, modelChoices, rememberModel, resolveModel, saveConfig } from './config.js'
 import { DEFAULT_GUARDRAILS } from './guard/guardrails.js'
 import { gitBranch, Memory, projectRoot } from './memory.js'
 import { createProvider } from './providers/index.js'
@@ -115,6 +115,7 @@ async function main(): Promise<void> {
       output: process.stdout,
       version: VERSION,
       sessionsFor: (dir) => new Sessions(projectRoot(dir)),
+      modelChoices: (current) => modelChoices(config, current),
       createAgent: async (dir, model, servers) => {
         const choice = resolveModel(config, model ?? args.model)
         if ('error' in choice && !process.env.OPENCOGNIT_MOCK)
@@ -202,6 +203,7 @@ async function main(): Promise<void> {
     const next = resolveModel(config, spec)
     if ('error' in next) return next
     config.model = spec
+    rememberModel(config, spec)
     saveConfig(config)
     const fresh = new Agent(createProvider(next), cwd, root, memory, config, settings)
     fresh.extraInstructions = extra

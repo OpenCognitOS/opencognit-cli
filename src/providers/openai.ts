@@ -49,12 +49,13 @@ export function openaiProvider(model: string, label: string, baseURL?: string, a
       )
       let text = ''
       let finish: string | null = null
-      const usage = { input: 0, output: 0 }
+      const usage: { input: number; output: number; cacheRead?: number } = { input: 0, output: 0 }
       const calls = new Map<number, { id: string; name: string; args: string }>()
       for await (const chunk of stream) {
         if (chunk.usage) {
           usage.input = chunk.usage.prompt_tokens
           usage.output = chunk.usage.completion_tokens
+          usage.cacheRead = chunk.usage.prompt_tokens_details?.cached_tokens ?? 0
         }
         const choice = chunk.choices[0]
         if (!choice) continue

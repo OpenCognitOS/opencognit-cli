@@ -111,6 +111,8 @@ export function keyFor(provider: string, preset: ProviderPreset): string | undef
 export interface Config {
   // "provider/model", e.g. "deepseek/deepseek-chat" or "ollama/qwen3-coder"
   model?: string
+  // models picked before, newest first (offered in an app's model menu)
+  recentModels?: string[]
   providers?: Record<string, ProviderPreset>
   // guardrail rules the user allowed for good, per project root
   allowedRules?: Record<string, string[]>
@@ -138,6 +140,32 @@ export interface ModelChoice {
   preset: ProviderPreset
   model: string
   apiKey?: string
+}
+
+// Models to offer in a picker: the current one, recently used ones, and the default of every provider
+// that has a key. Ids are "provider/model" specs, as resolveModel takes them.
+export function modelChoices(config: Config, current?: string): { id: string; name: string }[] {
+  const presets = { ...PRESETS, ...config.providers }
+  const out = new Map<string, string>()
+  const add = (spec: string | undefined): void => {
+    if (!spec || out.has(spec) || out.size >= 16) return
+    const slash = spec.indexOf('/')
+    const provider = slash < 0 ? spec : spec.slice(0, slash)
+    const preset = presets[provider]
+    if (!preset || (preset.keyEnv && !keyFor(provider, preset))) return
+    const model = slash < 0 ? preset.defaultModel : spec.slice(slash + 1)
+    if (!model) return
+    out.set(`${provider}/${model}`, `${model} (${preset.label})`)
+  }
+  add(current)
+  add(config.model)
+  for (const spec of config.recentModels ?? []) add(spec)
+  for (const [id, p] of Object.entries(presets)) if (p.defaultModel && p.keyEnv) add(`${id}/${p.defaultModel}`)
+  return [...out].map(([id, name]) => ({ id, name }))
+}
+
+export function rememberModel(config: Config, spec: string): void {
+  config.recentModels = [spec, ...(config.recentModels ?? []).filter((s) => s !== spec)].slice(0, 8)
 }
 
 // Pick the model: --model, then OPENCOGNIT_MODEL, then config, then the first provider with a key

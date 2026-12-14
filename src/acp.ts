@@ -19,6 +19,8 @@ export interface AcpOptions {
   // servers: MCP servers the client hands over (ACP session/new and session/load)
   createAgent: (cwd: string, model?: string, servers?: Record<string, { config: McpServerConfig; source: string }>) => Agent | { error: string } | Promise<Agent | { error: string }>
   sessionsFor: (cwd: string) => Sessions
+  // models for the app's picker ("provider/model" ids); without it only the current model is offered
+  modelChoices?: (current?: string) => { id: string; name: string }[]
 }
 
 const TOOL_KIND: Record<string, string> = {
@@ -33,6 +35,8 @@ const TOOL_KIND: Record<string, string> = {
 
 interface Open {
   agent: Agent
+  // the "provider/model" spec this session was opened with, if any
+  spec?: string
   sessions: Sessions
   meta: { id: string; started: string; title: string }
 }
@@ -92,13 +96,19 @@ export function runAcp(opts: AcpOptions): Promise<void> {
   const open = async (cwd: string, id: string, existing?: { started: string; title: string }, model?: string, servers?: unknown): Promise<Open | { error: string }> => {
     const agent = await opts.createAgent(cwd, model, acpServers(servers))
     if ('error' in agent) return agent
-    return { agent, sessions: opts.sessionsFor(cwd), meta: { id, started: existing?.started ?? new Date().toISOString(), title: existing?.title ?? '' } }
+    return { agent, spec: model, sessions: opts.sessionsFor(cwd), meta: { id, started: existing?.started ?? new Date().toISOString(), title: existing?.title ?? '' } }
   }
 
-  const models = (o: Open): Json => ({
-    currentModelId: o.agent.provider.model,
-    availableModels: [{ modelId: o.agent.provider.model, name: `${o.agent.provider.model} (${o.agent.provider.label})` }],
-  })
+  const models = (o: Open): Json => {
+    const list = opts.modelChoices?.(o.spec) ?? []
+    // current = the session's spec, else the entry whose model matches the running one
+    const current = o.spec ?? list.find((m) => m.id.endsWith(`/${o.agent.provider.model}`))?.id
+    if (!current || !list.some((m) => m.id === current)) {
+      const own = { id: current ?? o.agent.provider.model, name: `${o.agent.provider.model} (${o.agent.provider.label})` }
+      list.unshift(own)
+    }
+    return { currentModelId: current ?? o.agent.provider.model, availableModels: list.map((m) => ({ modelId: m.id, name: m.name })) }
+  }
 
   const save = (o: Open): void => {
     try {

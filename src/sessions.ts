@@ -24,7 +24,7 @@ export interface SessionSummary {
 // Conversations per project, so /resume can pick one up again. Stored in the config folder.
 export class Sessions {
   readonly dir: string
-  constructor(root: string) {
+  constructor(readonly root: string) {
     this.dir = path.join(configDir(), 'projects', projectKey(root), 'sessions')
   }
 
@@ -35,7 +35,8 @@ export class Sessions {
   save(s: Session): void {
     fs.mkdirSync(this.dir, { recursive: true })
     const file = path.join(this.dir, `${s.id}.json`)
-    fs.writeFileSync(file + '.tmp', JSON.stringify(s))
+    // cwd lets other tools (the OpenCognit app's history) show which project a session belongs to
+    fs.writeFileSync(file + '.tmp', JSON.stringify({ ...s, cwd: this.root }))
     fs.renameSync(file + '.tmp', file)
   }
 

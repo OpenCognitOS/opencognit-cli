@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { logUsage } from './usage-log.js'
 import os from 'node:os'
 import path from 'node:path'
 import { type Config, saveConfig } from './config.js'
@@ -181,6 +182,7 @@ export class Agent {
         this.messages.push({ role: 'assistant', text: turn.text, toolCalls: turn.toolCalls, raw: turn.raw })
         this.usage.input += turn.usage.input
         this.usage.output += turn.usage.output
+        logUsage({ cwd: this.root, provider: this.provider.label, model: this.provider.model, usage: turn.usage })
         this.context = turn.usage.input + turn.usage.output
         if (turn.stop === 'refusal') hooks.onEvent({ type: 'notice', tone: 'warn', text: 'The model declined this request.' })
         if (turn.stop === 'length') hooks.onEvent({ type: 'notice', tone: 'warn', text: 'The answer hit the length limit and was cut off.' })

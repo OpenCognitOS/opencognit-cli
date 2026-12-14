@@ -25,8 +25,11 @@ export interface ToolSpec {
 }
 
 export interface Usage {
+  // all input tokens of the request, cached ones included
   input: number
   output: number
+  // part of input read from the provider's cache, if it says so
+  cacheRead?: number
 }
 
 export interface Turn {

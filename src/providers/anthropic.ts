@@ -51,7 +51,7 @@ export function anthropicProvider(model: string, label: string, apiKey?: string)
         text,
         toolCalls,
         raw: { provider: 'anthropic', content: final.content },
-        usage: { input: final.usage.input_tokens + (final.usage.cache_read_input_tokens ?? 0), output: final.usage.output_tokens },
+        usage: { input: final.usage.input_tokens + (final.usage.cache_read_input_tokens ?? 0) + (final.usage.cache_creation_input_tokens ?? 0), output: final.usage.output_tokens, cacheRead: final.usage.cache_read_input_tokens ?? 0 },
         stop: reason === 'refusal' ? 'refusal' : reason === 'max_tokens' ? 'length' : toolCalls.length ? 'tools' : 'end',
       }
     },
