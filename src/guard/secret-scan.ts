@@ -1,13 +1,13 @@
-// Geheimnisse im Commit: neu hinzugefügte Zeilen eines Diffs nach Schlüsseln, Tokens und
-// privaten Schlüsseln durchsuchen, dazu heikle Dateien (.env, id_rsa, *.pem) erkennen.
-// Bewusst strenger als redact.ts (das ist fürs Protokoll großzügig): hier soll ein Fund
-// einen Commit stoppen, also nur eindeutige Muster — keine Fehlalarme bei „password: input“.
-// Reines Modul.
+// Secrets in a commit: search the added lines of a diff for keys, tokens and
+// private keys, and spot sensitive files (.env, id_rsa, *.pem).
+// Deliberately stricter than log redaction: a finding here should stop a commit,
+// so only unambiguous patterns, no false alarms on "password: input".
+// Pure module.
 
 export interface SecretFinding {
   file: string
   kind: string
-  // gekürzter, geschwärzter Ausschnitt
+  // shortened, masked excerpt
   excerpt: string
 }
 
@@ -24,7 +24,7 @@ const PATTERNS: [string, RegExp][] = [
   ['Kennwort in Verbindungs-URL', /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s:/@]{6,}@[^\s/]+/i],
 ]
 
-// Zuweisung eines festen, „zufällig aussehenden“ Werts an einen Geheimnis-Namen
+// A fixed, random-looking value assigned to a secret-sounding name
 const ASSIGNMENT = /\b[A-Za-z0-9_]*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|passw(?:or)?d|client[_-]?secret)[A-Za-z0-9_]*["']?\s*[:=]\s*["']([^"'\s]{16,})["']/i
 
 function looksRandom(value: string): boolean {
@@ -33,7 +33,7 @@ function looksRandom(value: string): boolean {
   return classes >= 3 && new Set(value).size >= 10
 }
 
-// Heikle Dateien, die nie ins Repo gehören (Vorlagen wie .env.example sind erlaubt)
+// Sensitive files that never belong in a repo (templates like .env.example are fine)
 export function sensitiveFile(file: string): string | null {
   const name = file.split('/').pop()!.toLowerCase()
   if (/^\.env(\..+)?$/.test(name) && !/\.(example|sample|template|dist|defaults?)$/.test(name)) return 'Umgebungsdatei (.env)'
@@ -47,7 +47,7 @@ function excerpt(line: string, at: number): string {
   return s.replace(/[A-Za-z0-9_\-+/=]{12,}/g, (m) => `${m.slice(0, 4)}…`)
 }
 
-// Unified-Diff (git diff) durchsuchen — nur hinzugefügte Zeilen zählen
+// Search a unified diff (git diff); only added lines count
 export function scanDiff(diff: string): SecretFinding[] {
   const findings: SecretFinding[] = []
   const seen = new Set<string>()
@@ -77,13 +77,13 @@ export function scanDiff(diff: string): SecretFinding[] {
   return findings
 }
 
-// Startet dieser Befehl einen Commit? (nach dem Auspacken, siehe command-expand)
+// Does this command start a commit? (after unpacking, see command-expand)
 export function isCommit(command: string): boolean {
   return /^git commit(?:\s|$)/.test(command)
 }
-// Was nimmt der Commit zusätzlich zum bereits Gestagten mit?
-// tracked: geänderte, bekannte Dateien (git commit -a, git add -u/-A/.)
-// untracked: neue Dateien — alle (git add -A/./*) oder nur die genannten Pfade (git add a b)
+// What does the commit take along besides what is already staged?
+// tracked: changed, known files (git commit -a, git add -u/-A/.)
+// untracked: new files, all of them (git add -A/./*) or only the named paths (git add a b)
 export interface StageScope {
   tracked: boolean
   untracked: 'all' | string[]
@@ -108,13 +108,13 @@ export function stageScope(commands: string[]): StageScope {
   return { tracked, untracked }
 }
 
-// Kompatibel: nimmt der Commit noch ungestagte Änderungen mit?
+// Compatible: does the commit take unstaged changes along?
 export function stagesAll(commands: string[]): boolean {
   const s = stageScope(commands)
   return s.tracked || s.untracked === 'all' || s.untracked.length > 0
 }
 
-// Gehört eine neue Datei zu den genannten Pfaden (Datei oder Ordner)?
+// Does a new file belong to the named paths (file or folder)?
 export function inPaths(file: string, paths: string[]): boolean {
   return paths.some((p) => {
     const clean = p.replace(/^\.\//, '').replace(/\/$/, '')
@@ -122,13 +122,13 @@ export function inPaths(file: string, paths: string[]): boolean {
   })
 }
 
-// git -C <pfad> commit …: in welchem Ordner läuft der Commit wirklich? (null = Arbeitsordner)
+// git -C <path> commit …: which folder does the commit really run in? (null = working folder)
 export function commitDir(command: string): string | null {
   const m = /\bgit\s+(?:-c\s+\S+\s+)*-C\s+("[^"]+"|'[^']+'|\S+)(?:\s+-[cC]\s+\S+)*\s+commit\b/.exec(command)
   return m ? m[1].replace(/^["']|["']$/g, '') : null
 }
 
-// Bezeichnungen der Fundarten auf Englisch (die deutschen sind die Schlüssel)
+// English names of the finding kinds (the German ones are the keys)
 const KIND_EN: Record<string, string> = {
   'Privater Schlüssel': 'Private key',
   'Anthropic-Schlüssel': 'Anthropic key',

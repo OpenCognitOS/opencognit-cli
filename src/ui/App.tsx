@@ -122,7 +122,23 @@ export function App({
   const [config, setConfig] = useState(false)
   // MCP servers connect in the background: redraw when one is ready
   const [, setMcpTick] = useState(0)
-  useEffect(() => agent?.mcp?.onChange(() => setMcpTick((n) => n + 1)), [agent])
+  // …and say once in the transcript when a server is ready or failed (otherwise only /mcp would show it)
+  const mcpReported = useRef(new Map<string, string>())
+  useEffect(
+    () =>
+      agent?.mcp?.onChange(() => {
+        setMcpTick((n) => n + 1)
+        for (const s of agent.mcp?.servers.values() ?? []) {
+          if (s.status === 'connecting' || mcpReported.current.get(s.name) === s.status) continue
+          const before = mcpReported.current.get(s.name)
+          mcpReported.current.set(s.name, s.status)
+          if (s.status === 'failed') push({ kind: 'notice', tone: 'warn', text: `MCP server ${s.name} failed: ${(s.error ?? '').slice(0, 160)}  (/mcp)` })
+          else if (s.status === 'ready' && before !== undefined) push({ kind: 'notice', tone: 'info', text: `MCP server ${s.name} connected · ${s.tools.length === 1 ? '1 tool' : `${s.tools.length} tools`}` })
+          else if (s.status === 'ready') push({ kind: 'notice', tone: 'info', text: `MCP server ${s.name} connected · ${s.tools.length === 1 ? '1 tool' : `${s.tools.length} tools`}` })
+        }
+      }),
+    [agent],
+  )
   const [overlay, setOverlay] = useState<{ title: string; items: PickItem[]; empty: string; onPick: (id: string) => void } | null>(null)
   const session = useRef({ id: given?.id ?? Sessions.newId(), started: given?.started ?? new Date().toISOString(), title: given?.title ?? '' })
   const [approval, setApproval] = useState<{ req: ApprovalRequest; resolve: (a: Answer) => void } | null>(null)
@@ -289,6 +305,27 @@ export function App({
       case '/mcp': {
         const servers = [...(agent?.mcp?.servers.values() ?? [])]
         const mark = { ready: '●', connecting: '◌', failed: '✕', off: '○' } as const
+        // with servers: a picker, Enter switches one on or off (saved for this project)
+        if (servers.length && agent?.mcp) {
+          const hub = agent.mcp
+          return setOverlay({
+            title: 'MCP servers · Enter switches on/off',
+            empty: '',
+            items: servers.map((s) => ({
+              id: s.name,
+              label: `${mark[s.status]} ${s.name}`,
+              detail: `${s.status === 'ready' ? (s.tools.length === 1 ? '1 tool' : `${s.tools.length} tools`) : s.status}${s.error ? ` · ${s.error.slice(0, 60)}` : ''} · ${s.source}${s.status === 'ready' && s.tools.length ? ` · ${s.tools.map((t) => t.tool).join(', ').slice(0, 80)}` : ''}`,
+            })),
+            onPick: (name) => {
+              setOverlay(null)
+              const on = hub.servers.get(name)?.status === 'off'
+              if (on) settings.removeFrom('disabledMcp', name)
+              else settings.addTo('project', 'disabledMcp', name)
+              info(`${on ? 'Connecting' : 'Switched off'}: MCP server ${name}${on ? ' …' : ' (for this project)'}`)
+              void hub.setEnabled(name, on)
+            },
+          })
+        }
         return info(
           servers.length
             ? servers
@@ -548,17 +585,18 @@ function StatusRight({ agent, model, narrow }: { agent: Agent | null; model: str
   const size = agent.contextWindow
   const used = agent.context
   const total = agent.usage.input + agent.usage.output
+  const mcp = agent.mcp?.tools().length ? `${[...(agent.mcp?.servers.values() ?? [])].filter((s) => s.status === 'ready').length} MCP · ` : ''
   if (!size)
     return (
       <Text color={C.faint} wrap="truncate-start">
-        {narrow ? `${tokens(used)} context` : `${model} · ${tokens(used)} context · ${tokens(total)} tokens`}
+        {narrow ? `${tokens(used)} context` : `${mcp}${model} · ${tokens(used)} context · ${tokens(total)} tokens`}
       </Text>
     )
   const { filled, empty, percent } = contextBar(used, size)
   const color = percent >= 85 ? C.danger : percent >= 65 ? C.warningText : C.gold
   return (
     <Text wrap="truncate-start">
-      {narrow ? null : <Text color={C.faint}>{`${model} · `}</Text>}
+      {narrow ? null : <Text color={C.faint}>{`${mcp}${model} · `}</Text>}
       <Text color={color}>{filled}</Text>
       <Text color="#3a3530">{empty}</Text>
       <Text color={percent >= 65 ? color : C.muted}>{` ${percent}%`}</Text>

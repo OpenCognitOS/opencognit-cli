@@ -103,6 +103,20 @@ export class McpHub {
     this.changed()
   }
 
+  // Switch a server off (closes it) or on again (connects)
+  async setEnabled(name: string, on: boolean): Promise<void> {
+    const state = this.servers.get(name)
+    if (!state) return
+    if (!on) {
+      await this.clients.get(name)?.close().catch(() => undefined)
+      this.clients.delete(name)
+      this.servers.set(name, { ...state, status: 'off', tools: [], error: undefined, config: { ...state.config, disabled: true } })
+      this.changed()
+      return
+    }
+    await this.connect(name, { ...state.config, disabled: false }, state.source)
+  }
+
   tools(): McpTool[] {
     return [...this.servers.values()].flatMap((s) => (s.status === 'ready' ? s.tools : []))
   }

@@ -94,6 +94,18 @@ describe('MCP', () => {
     expect(new SettingsStore(dir).get().allow).toContain(name)
   })
 
+  it('switches a server off and on again', async () => {
+    const hub = new McpHub(dir, 'test')
+    hubs.push(hub)
+    await hub.start({ echo: { config: { command: process.execPath, args: [ECHO] }, source: 'test' } })
+    await hub.setEnabled('echo', false)
+    expect(hub.servers.get('echo')?.status).toBe('off')
+    expect(hub.tools()).toEqual([])
+    await hub.setEnabled('echo', true)
+    expect(hub.servers.get('echo')?.status).toBe('ready')
+    expect(hub.tools()).toHaveLength(1)
+  })
+
   it('reports a server that does not start instead of failing', async () => {
     const hub = new McpHub(dir, 'test')
     hubs.push(hub)

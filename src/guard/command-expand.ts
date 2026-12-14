@@ -1,11 +1,11 @@
-// Umgehungsschutz für Guardrails: Befehle so „auspacken“, wie die Shell sie ausführen würde,
-// bevor die Regeln greifen. Erkennt verpackte (bash -c, eval, $(…)), verkettete (&&, ;, |),
-// verschleierte (g"i"t, \git, /usr/bin/git, git -C pfad) und über Variablen gebaute Befehle.
-// Reines Modul. Schützt vor Versehen und einfachen Tricks — nicht vor jeder Absicht.
+// Guardrail bypass protection: unpack commands the way the shell would run them,
+// before the rules look at them. Catches wrapped (bash -c, eval, $(…)), chained (&&, ;, |),
+// disguised (g"i"t, \git, /usr/bin/git, git -C path) and variable-built commands.
+// Pure module. Guards against accidents and simple tricks, not against every intent.
 
 const SHELLS = /^(?:ba|z|da|k)?sh$/
 
-// Grob in Wörter zerlegen (Anführungszeichen respektieren, Backslash-Escapes auflösen)
+// Split roughly into words (respect quotes, resolve backslash escapes)
 export function shellWords(segment: string): string[] {
   const words: string[] = []
   let cur = ''
@@ -38,12 +38,12 @@ export function shellWords(segment: string): string[] {
   return words
 }
 
-// An Trennern (&&, ||, ;, |, &, Zeilenumbruch) außerhalb von Anführungszeichen teilen
+// Split at separators (&&, ||, ;, |, &, newline) outside of quotes
 export function splitSegments(command: string): string[] {
   const out: string[] = []
   let cur = ''
   let quote: '"' | "'" | null = null
-  let depth = 0 // $( … ) nicht zerteilen
+  let depth = 0 // do not split $( … )
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]
     if (quote) {
@@ -59,7 +59,7 @@ export function splitSegments(command: string): string[] {
     if (ch === '"' || ch === "'") quote = ch
     if (ch === '$' && command[i + 1] === '(') depth++
     else if (ch === ')' && depth > 0) depth--
-    // & in Umleitungen (2>&1, >&2, &>datei, |&) trennt keine Befehle
+    // & in redirections (2>&1, >&2, &>file, |&) does not separate commands
     const redirect = ch === '&' && (command[i - 1] === '>' || command[i - 1] === '<' || command[i + 1] === '>')
     if (depth === 0 && !redirect && (ch === ';' || ch === '\n' || ch === '|' || ch === '&')) {
       if (cur.trim()) out.push(cur.trim())
@@ -73,7 +73,7 @@ export function splitSegments(command: string): string[] {
   return out
 }
 
-// Inhalt von $( … ) und `…` herausholen (werden ebenfalls ausgeführt)
+// Pull out the contents of $( … ) and `…` (they run too)
 function substitutions(command: string): string[] {
   const found: string[] = []
   for (const m of command.matchAll(/`([^`]+)`/g)) found.push(m[1])
@@ -93,23 +93,23 @@ function substitutions(command: string): string[] {
 
 const PREFIX_COMMANDS = new Set(['sudo', 'doas', 'command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'env', 'xargs', 'timeout', 'stdbuf'])
 
-// Ein Segment normalisieren: Variablen einsetzen, Vorsätze und Pfade entfernen, git-Optionen kürzen
+// Normalize a segment: substitute variables, drop prefixes and paths, shorten git options
 function normalize(words: string[], vars: Map<string, string>): { words: string[]; assigned: [string, string][] } {
   const assigned: [string, string][] = []
   let w = words.map((x) => x.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => vars.get(name) ?? m))
-  // reine Zuweisungen vorne (FOO=bar cmd) merken und entfernen
+  // remember and drop leading assignments (FOO=bar cmd)
   while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) {
     const eq = w[0].indexOf('=')
     assigned.push([w[0].slice(0, eq), w[0].slice(eq + 1)])
     w = w.slice(1)
   }
-  // Vorsätze wie sudo/env/timeout 10 überspringen
+  // skip prefixes like sudo/env/timeout 10
   while (w.length && PREFIX_COMMANDS.has(w[0].split('/').pop()!)) {
     w = w.slice(1)
     while (w.length && (w[0].startsWith('-') || /^\d+[smh]?$/.test(w[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]))) w = w.slice(1)
   }
   if (w.length) w[0] = w[0].split('/').pop()!
-  // git -C pfad / -c k=v / --git-dir=… / --no-pager entfernen: „git reset“ bleibt „git reset“
+  // drop git -C path / -c k=v / --git-dir=… / --no-pager: "git reset" stays "git reset"
   if (w[0] === 'git') {
     const rest: string[] = []
     for (let i = 1; i < w.length; i++) {
@@ -123,9 +123,9 @@ function normalize(words: string[], vars: Map<string, string>): { words: string[
 }
 
 export interface Expansion {
-  // alle Teilbefehle in Klartext, wie die Regeln sie sehen sollen
+  // every sub-command in plain text, as the rules should see it
   commands: string[]
-  // verschleiert: dekodierter oder heruntergeladener Inhalt wird direkt ausgeführt
+  // obfuscated: decoded or downloaded content runs directly
   obfuscated: boolean
 }
 
@@ -134,7 +134,7 @@ export function expandCommand(command: string, depth = 0): Expansion {
   let obfuscated = false
   const vars = new Map<string, string>()
   const segments = splitSegments(command)
-  // Dekodiertes direkt in eine Shell (base64 -d | sh, xxd -r | bash, printf … | sh)
+  // Decoded content straight into a shell (base64 -d | sh, xxd -r | bash, printf … | sh)
   for (let i = 1; i < segments.length; i++) {
     const first = shellWords(segments[i])[0]?.split('/').pop() ?? ''
     if ((SHELLS.test(first) || first === 'eval' || first === 'source') && /\b(base64|xxd|openssl\s+enc|rev|tr|printf|gunzip|zcat)\b/.test(segments[i - 1])) obfuscated = true
@@ -172,10 +172,10 @@ export function expandCommand(command: string, depth = 0): Expansion {
   return { commands: [...new Set(commands)], obfuscated }
 }
 
-// Inhalt von Heredocs entfernen („cat > README.md <<'E' … E“, „python3 - <<'EOF' … EOF“): Das ist Text oder
-// ein Skript für ein anderes Programm, keine Shell-Befehle — ein README mit „git push“ pusht nichts.
-// Ausnahme: Liest eine Shell den Heredoc („bash <<EOF“, „ssh host <<EOF“, „sudo sh -s <<EOF“), sind es
-// Befehle — dann bleibt der Inhalt stehen und wird mitgeprüft.
+// Drop heredoc bodies ("cat > README.md <<'E' … E", "python3 - <<'EOF' … EOF"): that is text or
+// a script for another program, not shell commands; a README containing "git push" pushes nothing.
+// Exception: when a shell reads the heredoc ("bash <<EOF", "ssh host <<EOF", "sudo sh -s <<EOF"), they are
+// commands, so the content stays and is checked too.
 const SHELL_READER = /(?:^|[\s;&|(])(?:sudo\s+(?:-\S+\s+)*)?(?:(?:ba|z|da|k|fi)?sh|ssh|eval|xargs|source|\.)(?:\s|$)/
 
 export function withoutHeredocs(command: string): string {

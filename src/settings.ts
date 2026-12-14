@@ -21,6 +21,8 @@ export interface Settings {
   deny: string[]
   // offer skills (SKILL.md folders) to the agent
   skills: boolean
+  // MCP servers switched off by name (also those from .mcp.json)
+  disabledMcp: string[]
   // MCP servers by name (project entries win over the user's)
   mcpServers: Record<string, McpServerConfig>
   // context window in tokens when the model's is unknown or should be overridden
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
   allow: [],
   deny: [],
   skills: true,
+  disabledMcp: [],
   mcpServers: {},
 }
 
@@ -54,7 +57,7 @@ function readProject(root: string): Partial<Settings> {
 
 const readUser = (): Partial<Settings> => loadConfig().settings ?? {}
 
-const LISTS = ['disabledRules', 'allow', 'deny'] as const
+const LISTS = ['disabledRules', 'allow', 'deny', 'disabledMcp'] as const
 
 export function mergeSettings(user: Partial<Settings>, project: Partial<Settings>): Settings {
   const out = { ...DEFAULT_SETTINGS, ...user, ...project } as Settings

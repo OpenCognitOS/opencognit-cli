@@ -1,0 +1,32 @@
+name: Release
+
+# A tag like v0.1.0 publishes that version to npm. Uses npm trusted publishing (OIDC): no token in the
+# repository. Set it up once on npmjs.com → package opencognit → Settings → Trusted publishing:
+# GitHub Actions, organization OpenCognitOS, repository opencognit-cli, workflow release.yml.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
+      - run: git config --global user.email ci@example.com && git config --global user.name CI
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:e2e
+      - name: Version matches the tag
+        run: test "v$(node -p 'require(`./package.json`).version')" = "$GITHUB_REF_NAME"
+      - run: npm publish --provenance --access public

@@ -1,16 +1,16 @@
-// Geheimnisse schützen: Ein Agent, den ein präparierter Text (README, Issue, Webseite) steuert, muss
-// Schlüssel nicht ändern — er liest sie und schickt sie weg. Darum hier drei Prüfungen:
-//  1. Lesen von Zugangsdaten (SSH, Cloud, Passwort-Speicher, Browser-Profile, Logins anderer CLIs,
-//     .env außerhalb des Projekts) — per Shell-Befehl oder Lese-Werkzeug → Freigabe
-//  2. Hochladen aus der Shell (curl/wget mit Datei, scp/rsync/sftp auf einen anderen Rechner, nc/socat) → Freigabe
-//  3. Zugangsdaten in Umgebungsvariablen werden nicht an Agenten-Terminals weitergegeben
-//     (die Logins der CLIs selbst bleiben).
-// Reines Modul — ohne Electron, vollständig unit-testbar.
+// Protecting secrets: an agent steered by a crafted text (README, issue, web page) does not need to
+// change keys; it reads them and sends them away. So three checks here:
+//  1. Reading credentials (SSH, cloud, password stores, browser profiles, other CLIs' logins,
+//     .env outside the project), by shell command or read tool → approval
+//  2. Uploading from the shell (curl/wget with a file, scp/rsync/sftp to another machine, nc/socat) → approval
+//  3. Credentials in environment variables are not passed on to agent shells
+//     (the CLIs' own logins stay).
+// Pure module, no Electron, fully unit-testable.
 
 import path from 'node:path'
 import { expandCommand, shellWords } from './command-expand.js'
 
-// Pfade unter dem Home-Ordner (mit /), Ordner gelten samt Inhalt
+// Paths under the home folder (with /); folders count with everything in them
 const SECRET_HOME = [
   '.ssh',
   '.aws',
@@ -50,19 +50,19 @@ const SECRET_HOME = [
 const homePath = (p: string, home: string): string => p.replace(/^(?:~|\$HOME|\$\{HOME\})(?=$|[\\/])/, home)
 const slash = (p: string): string => p.replace(/\\/g, '/')
 
-// Liegt die Datei bei den Zugangsdaten? cwd: Arbeitsordner der Session (für relative Pfade und .env)
+// Is the file among the credentials? cwd: working folder of the session (for relative paths and .env)
 export function isSecretPath(file: string, cwd: string, home: string): boolean {
   const raw = homePath(file.trim(), home)
   if (!raw || raw.includes('$') || raw.includes('`')) return false
   const abs = path.resolve(cwd || home || '/', raw)
   const name = path.basename(abs)
-  // Öffentliche Schlüssel sind nicht geheim
+  // Public keys are not secret
   if (name.endsWith('.pub')) return false
   const rel = slash(path.relative(home, abs))
   if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
     if (SECRET_HOME.some((s) => rel === s || rel.startsWith(`${s}/`))) return true
   }
-  // .env-Dateien fremder Projekte (die des eigenen Projekts liest ein Agent oft zu Recht)
+  // .env files of other projects (an agent often has good reason to read its own project's)
   if (/^\.env(\.(?!example$|sample$|template$|dist$)[\w.-]+)?$/i.test(name) && cwd) {
     const inProject = path.relative(cwd, abs)
     if (inProject.startsWith('..') || path.isAbsolute(inProject)) return true
@@ -72,7 +72,7 @@ export function isSecretPath(file: string, cwd: string, home: string): boolean {
 
 const base = (w: string): string => slash(w).split('/').pop() ?? w
 
-// Diese Programme nennen den Pfad, lesen aber keinen Inhalt aus
+// These programs name the path but do not read its contents
 const NAMES_ONLY = new Set(['ls', 'stat', 'test', '[', 'ssh', 'ssh-add', 'mkdir', 'chmod', 'chown', 'cd', 'echo', 'printf'])
 
 export interface SecretHit {
@@ -87,7 +87,7 @@ function segments(command: string): string[][] {
       const s = segment.trim()
       if (!s) continue
       const words = shellWords(s)
-      // Eingabe-Umleitung „< datei“ zählt wie ein Argument
+      // input redirection "< file" counts like an argument
       for (const m of s.matchAll(/(?:^|[^<])<\s*([^\s;&|<>]+)/g)) words.push(m[1])
       if (words.length) out.push(words)
     }
@@ -95,7 +95,7 @@ function segments(command: string): string[][] {
   return out
 }
 
-// Liest der Befehl Zugangsdaten? (Schreiben dorthin prüft protected-targets.ts)
+// Does the command read credentials? (writing there is checked in protected-targets.ts)
 export function secretReadCommand(command: string, cwd: string, home: string): SecretHit | null {
   for (const words of segments(command)) {
     if (NAMES_ONLY.has(base(words[0]))) continue
@@ -108,9 +108,9 @@ export function secretReadCommand(command: string, cwd: string, home: string): S
   return null
 }
 
-const REMOTE = /^(?:[\w.-]+@)?[\w.-]+:(?!\/\/)/ // host:pfad oder user@host:pfad (nicht http://, nicht C:\)
+const REMOTE = /^(?:[\w.-]+@)?[\w.-]+:(?!\/\/)/ // host:path or user@host:path (not http://, not C:\)
 
-// Schickt der Befehl Dateien oder Datenströme an einen anderen Rechner?
+// Does the command send files or data streams to another machine?
 export function uploadCommand(command: string): SecretHit | null {
   for (const words of segments(command)) {
     const tool = base(words[0])
@@ -120,7 +120,7 @@ export function uploadCommand(command: string): SecretHit | null {
         const w = rest[i]
         const next = rest[i + 1] ?? ''
         if (/^(-T|--upload-file)$/.test(w)) return { kind: 'upload', target: `curl ${w} ${next}` }
-        // -d @datei schickt die Datei, -F name=@datei hängt sie an (-d name=@x ist nur Text)
+        // -d @file sends the file, -F name=@file attaches it (-d name=@x is just text)
         if (/^(-d|--data|--data-binary|--data-urlencode|--json)$/.test(w) && /^([\w-]*=)?@/.test(next) && (next.startsWith('@') || w === '--data-urlencode')) return { kind: 'upload', target: `curl ${w} ${next}` }
         if (/^(-F|--form)$/.test(w) && /(^|=)[<@]/.test(next)) return { kind: 'upload', target: `curl ${w} ${next}` }
         if (/^(--data|--data-binary|--json)=@/.test(w) || /^--form=.*=[<@]/.test(w) || /^-d@/.test(w) || /^-F.*=[<@]/.test(w)) return { kind: 'upload', target: `curl ${w}` }
@@ -129,7 +129,7 @@ export function uploadCommand(command: string): SecretHit | null {
     if (tool === 'wget' && rest.some((w) => /^--(post|body)-file/.test(w))) return { kind: 'upload', target: `wget ${rest.join(' ').slice(0, 120)}` }
     if ((tool === 'scp' || tool === 'rsync' || tool === 'sftp') && !rest.includes('--list-only')) {
       const args = rest.filter((w) => !w.startsWith('-'))
-      // Hochladen: das Ziel (letztes Argument) liegt auf einem anderen Rechner; sftp: jede Verbindung
+      // Uploading: the target (last argument) is on another machine; sftp: any connection
       const dest = args[args.length - 1] ?? ''
       if (tool === 'sftp' ? args.length > 0 : args.length >= 2 && REMOTE.test(dest)) return { kind: 'upload', target: `${tool} → ${dest}` }
     }
@@ -140,14 +140,14 @@ export function uploadCommand(command: string): SecretHit | null {
   return null
 }
 
-// Erst Lesen, dann Hochladen — beides braucht eine Freigabe
+// Reading first, then uploading; both need approval
 export function secretCommand(command: string, cwd: string, home: string): SecretHit | null {
   return secretReadCommand(command, cwd, home) ?? uploadCommand(command)
 }
 
-// ── Umgebungsvariablen ──
-// Logins der CLIs selbst und OpenCognits eigene Variablen bleiben; alles andere, was nach Zugangsdaten
-// aussieht, wird für Agenten-Terminals entfernt.
+// ── Environment variables ──
+// The CLIs' own logins and OpenCognit's own variables stay; everything else that looks like credentials
+// is removed for agent shells.
 const KEEP_PREFIX = ['ANTHROPIC_', 'CLAUDE_', 'OPENAI_', 'CODEX_', 'GEMINI_', 'GOOGLE_GENAI_', 'GOOGLE_CLOUD_PROJECT', 'KIMI_', 'MOONSHOT_', 'HERMES_', 'OPENROUTER_', 'OPENCOGNIT_', 'VERTEX_']
 const KEEP = new Set(['GOOGLE_API_KEY', 'SSH_AUTH_SOCK', 'GPG_AGENT_INFO', 'XDG_SESSION_TYPE', 'DBUS_SESSION_BUS_ADDRESS', 'KEYCHAIN', 'PATH'])
 const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PAT|CREDENTIALS?)(_|$)|PRIVATE_KEY|API_?KEY|ACCESS_KEY|AUTH_KEY|SECRET_KEY/i
@@ -164,7 +164,7 @@ export function secretEnvNames(env: Record<string, string | undefined>): string[
     .sort()
 }
 
-// Kopie ohne Zugangsdaten
+// Copy without credentials
 export function withoutSecretEnv<T extends Record<string, string | undefined>>(env: T): T {
   const out = { ...env }
   for (const k of secretEnvNames(env)) delete out[k]

@@ -1,6 +1,6 @@
-// Guardrails: Wächter zwischen App und Agent. Jede Eingabe ans Session-PTY wird
-// gegen Regeln geprüft (block / approval / warn). Reines Modul — ohne Electron,
-// vollständig unit-testbar. Regex-Auswertung pro Zeile (Mehrzeilen-Paste!).
+// Guardrails: the gate between user and agent. Every input and command is
+// checked against rules (block / approval / warn). Pure module, no Electron,
+// fully unit-testable. Regexes are evaluated per line (multi-line paste!).
 
 export type GuardrailTier = 'block' | 'approval' | 'warn'
 
@@ -24,29 +24,29 @@ export interface GuardrailVerdict {
   warnings: LineMatch[]
 }
 
-// Default-Regeln (in Settings editierbar/löschbar). Patterns sind Regex-Strings,
-// case-insensitive kompiliert.
+// Default rules (editable and removable in the settings). Patterns are regex strings,
+// compiled case-insensitive.
 const TRUNCATE_PATTERN = '\\btruncate\\s+(?:table\\b|(?:only\\s+)?[\\w."`]+\\s*(?:;|\\bcascade\\b|\\brestart\\b))'
 
-// Der Befehl steht am Anfang eines Teilbefehls (nicht als Wort in grep, echo oder einer Commit-Nachricht);
-// sudo und bash -c "…" zählen mit, weil getippte Eingaben nicht ausgepackt werden
+// The command starts a sub-command (not a word inside grep, echo or a commit message);
+// sudo and bash -c "…" count too, because typed input is not unpacked
 const AT_COMMAND = String.raw`(?:^|[;&|(]\s*|\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+["'])\s*(?:sudo\s+(?:-u\s+\S+\s+|-\S+\s+)*)?(?:\S*/)?`
-// rm mit -r in jeder Schreibweise (-rf, -fr, -R, -r -f, --recursive, auch hinter dem Pfad), dann das Ziel
+// rm with -r in any spelling (-rf, -fr, -R, -r -f, --recursive, also after the path), then the target
 const RM_RECURSIVE_TARGET = String.raw`rm\s+(?=(?:[^;&|]*\s)?(?:-[a-z]*r[a-z]*|--recursive)(?:\s|$))(?:[^;&|]*\s)?["']?`
 const TARGET_END = String.raw`["']?(?=\s|$|[;&|)])`
 const RM_ROOT_PATTERN = `${AT_COMMAND}${RM_RECURSIVE_TARGET}/\\*?${TARGET_END}`
 const RM_HOME_PATTERN = `${AT_COMMAND}${RM_RECURSIVE_TARGET}(?:~|\\$home|\\$\\{home\\}|\\.\\.(?:/\\.\\.)*|/root|/home|/users|/(?:home|users)/[^/\\s"']+|/(?:etc|usr|var|bin|sbin|lib|lib64|boot|opt|dev|sys|proc))/?\\*?${TARGET_END}`
 const RM_ALL_PATTERN = `${AT_COMMAND}${RM_RECURSIVE_TARGET}(?:\\.|\\./|\\./\\*|\\*|\\.\\*)${TARGET_END}`
 
-// Frühere Muster eingebauter Regeln → aktuelles Muster (gespeicherte Einstellungen nachziehen,
-// solange der Nutzer das Muster nicht selbst geändert hat)
+// Earlier patterns of built-in rules → current pattern (update saved settings
+// as long as the user did not change the pattern)
 export const OUTDATED_PATTERNS: Record<string, { old: string[]; now: string }> = {
   'block-truncate': { old: ['truncate\\s+'], now: TRUNCATE_PATTERN },
   'block-rm-root': { old: ['rm\\s+-rf?\\s+/(?:\\s|$)'], now: RM_ROOT_PATTERN },
 }
 
-// Nachträglich mitgelieferte Regeln: Gespeicherte Einstellungen bekommen sie einmalig dazu. Löscht jemand
-// eine davon, bleibt sie weg (guardrailsOffered merkt sich, was schon angeboten wurde). Neue Regeln hier eintragen.
+// Rules shipped later: saved settings get them once. If someone deletes one,
+// it stays gone (guardrailsOffered remembers what was already offered). Add new rules here.
 export const ADDED_RULE_IDS = [
   'block-rm-home',
   'block-drop-database',
@@ -115,7 +115,7 @@ export const DEFAULT_GUARDRAILS: GuardrailRule[] = [
   {
     id: 'block-truncate',
     name: 'TRUNCATE',
-    // Nur SQL (TRUNCATE TABLE x / TRUNCATE x; / … CASCADE) — nicht das Wort in grep, Tailwind-Klassen o. Ä.
+    // Only SQL (TRUNCATE TABLE x / TRUNCATE x; / … CASCADE), not the word in grep, Tailwind classes or the like
     pattern: TRUNCATE_PATTERN,
     tier: 'block',
     message: 'TRUNCATE leert Tabellen sofort und ohne Rückfrage der Datenbank.',
@@ -166,7 +166,7 @@ export const DEFAULT_GUARDRAILS: GuardrailRule[] = [
   {
     id: 'approval-sql-delete',
     name: 'DELETE ohne WHERE',
-    // Nur direkt an einen Datenbank-Client oder als eigene SQL-Zeile — nicht in grep oder Quelltext
+    // Only piped into a database client or as its own SQL line, not in grep or source code
     pattern: '^(?=\\s*delete\\b|.*\\b(?:psql|mysql|mariadb|sqlite3|sqlcmd|duckdb)\\b).*\\bdelete\\s+from\\b(?!.*\\bwhere\\b)',
     tier: 'approval',
     message: 'DELETE ohne WHERE leert die ganze Tabelle. Bedingung prüfen.',
@@ -209,7 +209,7 @@ export const DEFAULT_GUARDRAILS: GuardrailRule[] = [
   },
 ]
 
-// Englische Fassung der mitgelieferten Regeln (Name + Meldung; Pattern und Stufe sind gleich)
+// English version of the built-in rules (name + message; pattern and tier are the same)
 const DEFAULT_GUARDRAILS_EN: Record<string, { name: string; message: string }> = {
   'block-git-reset-hard': {
     name: 'Destroy git history',
@@ -294,8 +294,8 @@ const DEFAULT_GUARDRAILS_EN: Record<string, { name: string; message: string }> =
   },
 }
 
-// Mitgelieferte Regeln in der Oberflächensprache zeigen — aber nur, solange Name und
-// Meldung noch einer der mitgelieferten Fassungen entsprechen (Eigenes bleibt, wie es ist)
+// Show built-in rules in the UI language, but only while name and
+// message still match one of the shipped versions (own edits stay as they are)
 export function localizeGuardrail(rule: GuardrailRule, locale: 'de' | 'en'): GuardrailRule {
   const de = DEFAULT_GUARDRAILS.find((d) => d.id === rule.id)
   const en = DEFAULT_GUARDRAILS_EN[rule.id]
@@ -306,7 +306,7 @@ export function localizeGuardrail(rule: GuardrailRule, locale: 'de' | 'en'): Gua
   return { ...rule, name, message }
 }
 
-// Gespeicherte Regeln um nachträglich mitgelieferte ergänzen (je Regel nur einmal, siehe ADDED_RULE_IDS)
+// Add rules shipped later to the saved ones (each rule once, see ADDED_RULE_IDS)
 export function withAddedRules(rules: GuardrailRule[], offered: string[]): GuardrailRule[] {
   const have = new Set(rules.map((r) => r.id))
   const fresh = DEFAULT_GUARDRAILS.filter((r) => ADDED_RULE_IDS.includes(r.id) && !offered.includes(r.id) && !have.has(r.id))
@@ -323,7 +323,7 @@ export interface CompileResult {
   invalidRuleIds: string[]
 }
 
-// Regeln kompilieren; ungültige Regex deaktivieren statt zu crashen
+// Compile rules; disable an invalid regex instead of crashing
 export function compileGuardrails(rules: GuardrailRule[]): CompileResult {
   const compiled: CompiledRule[] = []
   const invalidRuleIds: string[] = []
@@ -371,8 +371,8 @@ function allMatches(
 
 const EMPTY: GuardrailVerdict = { blocked: null, approval: null, warnings: [] }
 
-// Gesamte Eingabe auswerten (mehrzeilig): erstes block-Treffer gewinnt,
-// sonst erstes approval, Warnungen werden alle gesammelt.
+// Evaluate the whole input (multi-line): the first block match wins,
+// otherwise the first approval; all warnings are collected.
 export function evaluateInput(
   input: string,
   rules: GuardrailRule[],
@@ -395,7 +395,7 @@ export function evaluateInput(
   return { blocked: null, approval: null, warnings }
 }
 
-// Einzelne, vollständige Zeile gegen bereits kompilierte Regeln
+// One complete line against already compiled rules
 export function evaluateLine(
   line: string,
   compiled: CompiledRule[],
@@ -411,13 +411,13 @@ export function evaluateLine(
   return { blocked: null, approval: null, warnings: allMatches(line, 1, active) }
 }
 
-// Zeilen-Spiegelung für Tastatureingaben: Backspace, Ctrl+U/C/W nachvollziehen,
-// damit die Auswertung beim Enter die tatsächliche Zeile sieht.
-// Bracketed-Paste-Marker (ESC [200~ / ESC [201~)
+// Line mirroring for keyboard input: replay Backspace, Ctrl+U/C/W,
+// so that on Enter the check sees the real line.
+// Bracketed paste markers (ESC [200~ / ESC [201~)
 const PASTE_MARKERS = new RegExp(`${String.fromCharCode(27)}\\[20[01]~`, 'g')
 
-// Steuerfolgen der Tastatur (Pfeile, Fokus-Meldungen ESC[I/ESC[O, F-Tasten, OSC) sind kein Text —
-// sonst landen Reste wie „[O[I[B“ in der Zeile und im Session-Titel
+// Keyboard control sequences (arrows, focus reports ESC[I/ESC[O, F keys, OSC) are not text;
+// otherwise leftovers like "[O[I[B" end up in the line and the session title
 const E = String.fromCharCode(27)
 const BEL = String.fromCharCode(7)
 const TERM_SEQUENCES = new RegExp(`${E}\\[[0-?]*[ -/]*[@-~]|${E}\\][^${BEL}${E}]*(?:${BEL}|${E}\\\\)?|${E}[O N][\\s\\S]?|${E}[\\s\\S]?`, 'g')
@@ -428,28 +428,28 @@ export function stripTermInput(data: string): string {
 
 export function mirrorLineEdit(buf: string, data: string): string {
   let out = buf
-  // Einfüge-Marker (Bracketed Paste) und Tastatur-Steuerfolgen gehören nicht zum Text
+  // Paste markers (bracketed paste) and keyboard control sequences are not part of the text
   for (const ch of stripTermInput(data)) {
     if (ch === '\x7f' || ch === '\x08') out = out.slice(0, -1)
     else if (ch === '\x15' || ch === '\x03') out = '' // Ctrl+U / Ctrl+C
     else if (ch === '\x17') out = out.slice(0, Math.max(out.lastIndexOf(' ') + 1, 0))
-    // Zeilenumbrüche innerhalb einer Einfügung als Leerzeichen (sonst kleben Wörter zusammen)
+    // line breaks inside a paste become spaces (otherwise words stick together)
     else if (ch === '\n' || ch === '\r') out += out.endsWith(' ') || out === '' ? '' : ' '
     else if (ch >= ' ') out += ch
   }
   return out
 }
 
-// Erster Auftrag an einen Agenten (Titel in der Agenten-Übersicht): Einfüge-Marker weg,
-// keine Menü-Antworten („1“, „y“) und keine Slash-Befehle. null = keine echte Aufgabe.
+// First task given to an agent (title in the agent overview): paste markers removed,
+// no menu answers ("1", "y") and no slash commands. null = not a real task.
 export function promptTitle(line: string): string | null {
   const text = stripTermInput(line).replace(/\[20[01]~/g, '').replace(/\s+/g, ' ').trim()
   if (text.length < 3 || text.startsWith('/') || !/\p{L}/u.test(text)) return null
   return text.slice(0, 200)
 }
 
-// Chunk an erster Zeilengrenze aufteilen: head = Zeile ohne newline (null, wenn keine),
-// rest = ab der newline (inkl.) — muss ggf. rekursiv weiterverarbeitet werden.
+// Split a chunk at the first line break: head = line without the newline (null if none),
+// rest = from the newline (inclusive); may need recursive processing.
 export function takeLine(data: string): { head: string | null; rest: string } {
   const idx = data.search(/[\r\n]/)
   if (idx === -1) return { head: null, rest: data }

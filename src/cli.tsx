@@ -84,6 +84,7 @@ export function mcpConfigs(root: string, settings: SettingsStore): Record<string
   const out: Record<string, { config: McpServerConfig; source: string }> = {}
   for (const [name, config] of Object.entries(readMcpJson(root))) out[name] = { config, source: '.mcp.json' }
   for (const [name, config] of Object.entries(settings.get().mcpServers)) out[name] = { config, source: 'settings' }
+  for (const name of settings.get().disabledMcp) if (out[name]) out[name] = { ...out[name], config: { ...out[name].config, disabled: true } }
   return out
 }
 

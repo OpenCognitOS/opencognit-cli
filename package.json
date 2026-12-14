@@ -22,7 +22,8 @@
     "test": "vitest run",
     "lint": "oxlint src",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
-    "eval": "node scripts/eval.mjs"
+    "eval": "node scripts/eval.mjs",
+    "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
@@ -39,5 +40,22 @@
     "tsx": "^4.23.16",
     "typescript": "~6.0",
     "vitest": "^5.1.2"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OpenCognitOS/opencognit-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OpenCognitOS/opencognit-cli/issues"
+  },
+  "keywords": [
+    "coding-agent",
+    "cli",
+    "ai",
+    "terminal",
+    "guardrails",
+    "mcp",
+    "acp",
+    "opencognit"
+  ]
 }

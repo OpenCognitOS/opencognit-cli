@@ -2,12 +2,12 @@ import path from 'node:path'
 import { expandCommand, shellWords } from './command-expand.js'
 import type { GuardrailRule } from './guardrails.js'
 
-// Schutzziele: Stellen, an denen ein Agent fast nie etwas zu suchen hat, die aber später unbemerkt
-// Code ausführen oder Zugangsdaten preisgeben können — Git-Hooks, Shell-Startdateien, Autostart,
-// Zugangsdaten im Home-Ordner und Paketinstallationen direkt aus URLs/fremden Repos.
-// Schreiben dorthin (per Shell oder Datei-Werkzeug) braucht eine Freigabe. Dazu Löschen, das den
-// Arbeitsordner kennen muss (rekursiv außerhalb des Projekts) oder Groß-/Kleinschreibung unterscheidet
-// (git branch -D, die Regeln selbst ignorieren sie). Reines Modul.
+// Protected targets: places an agent almost never needs, but that can later run code unnoticed
+// or give away credentials: git hooks, shell startup files, autostart,
+// credentials in the home folder, and package installs straight from URLs or someone else's repo.
+// Writing there (by shell or file tool) needs approval. Also deleting that has to know the
+// working folder (recursive, outside the project) or tells upper and lower case apart
+// (git branch -D; the rules themselves ignore case). Pure module.
 
 export type ProtectedKind =
   | 'git-hooks'
@@ -17,7 +17,7 @@ export type ProtectedKind =
   | 'remote-package'
   | 'delete-outside'
   | 'branch-delete'
-  // Geheimnisse schützen (secret-guard.ts, eigener Schalter): Zugangsdaten lesen, aus der Shell hochladen
+  // Protecting secrets (secret-guard.ts, its own switch): reading credentials, uploading from the shell
   | 'secret-read'
   | 'upload'
 
@@ -37,7 +37,7 @@ const SHELL_STARTUP = new Set(['.bashrc', '.bash_profile', '.bash_login', '.prof
 const CREDENTIAL_FILES = new Set(['.gitconfig', '.git-credentials', '.netrc', '.npmrc', '.pypirc', '.pgpass'])
 const CREDENTIAL_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.azure', path.join('.config', 'gcloud'), path.join('.docker')]
 
-// Pfad einordnen (absolut oder relativ zu cwd; ~ = home)
+// Classify a path (absolute or relative to cwd; ~ = home)
 export function classifyPath(file: string, cwd: string, home: string): ProtectedKind | null {
   const abs = path.resolve(cwd || '/', file.replace(/^~(?=$|[\\/])/, home))
   const norm = abs.split(path.sep).join('/')
@@ -55,7 +55,7 @@ export function classifyPath(file: string, cwd: string, home: string): Protected
 
 const base = (w: string): string => w.split(/[\\/]/).pop() ?? w
 
-// Ziele, in die ein Shell-Befehl schreibt (Umleitung, tee, cp/mv/install/ln, sed -i, touch)
+// Targets a shell command writes to (redirection, tee, cp/mv/install/ln, sed -i, touch)
 function writeTargets(segment: string, words: string[]): string[] {
   const out: string[] = []
   for (const m of segment.matchAll(/(?:^|[^<0-9&])>{1,2}\s*([^\s;&|<>]+)/g)) out.push(m[1])
@@ -68,7 +68,7 @@ function writeTargets(segment: string, words: string[]): string[] {
   return out
 }
 
-// Befehle, die selbst Autostart/Zeitpläne oder Hook-Pfade ändern
+// Commands that change autostart/schedules or hook paths themselves
 function directKind(words: string[]): ProtectedKind | null {
   const tool = base(words[0] ?? '')
   const rest = words.slice(1)
@@ -79,7 +79,7 @@ function directKind(words: string[]): ProtectedKind | null {
   if (tool === 'reg' && /add/i.test(rest[0] ?? '') && rest.some((w) => /\\Run(Once)?$/i.test(w))) return 'autostart'
   if (tool === 'git' && rest.includes('config') && rest.some((w) => /^core\.hooksPath$/i.test(w))) return 'git-hooks'
   if (tool === 'git' && rest[0] === 'branch' && (rest.includes('-D') || ((rest.includes('-d') || rest.includes('--delete')) && (rest.includes('-f') || rest.includes('--force'))))) return 'branch-delete'
-  // Pakete direkt aus URL oder fremdem Git-Repo
+  // packages straight from a URL or someone else's git repo
   const installing = rest.some((w) => w === 'install' || w === 'i' || w === 'add')
   if (installing && (tool === 'pip' || tool === 'pip3' || tool === 'uv' || tool === 'pipx') && rest.some((w) => /^(https?:\/\/|git\+)/.test(w))) return 'remote-package'
   if (installing && (tool === 'npm' || tool === 'pnpm' || tool === 'yarn' || tool === 'bun') && rest.some((w) => /^(https?:\/\/|git\+|git:|github:|gitlab:|bitbucket:)/.test(w) || /^[\w.-]+\/[\w.-]+(#.*)?$/.test(w))) return 'remote-package'
@@ -87,7 +87,7 @@ function directKind(words: string[]): ProtectedKind | null {
   return null
 }
 
-// Was ein Befehl samt Inhalt löscht: rm -r … und find … -delete / -exec rm
+// What a command deletes with its contents: rm -r … and find … -delete / -exec rm
 function deleteTargets(words: string[]): string[] {
   const tool = base(words[0] ?? '')
   const rest = words.slice(1)
@@ -107,15 +107,15 @@ function deleteTargets(words: string[]): string[] {
 
 const homePath = (p: string, home: string): string => p.replace(/^(?:~|\$HOME|\$\{HOME\})(?=$|[\\/])/, home)
 
-// Liegt das Ziel außerhalb des Arbeitsordners? Temporäre Ordner zählen nicht, unbekannte Variablen auch nicht
-// (was dahintersteckt, ist hier nicht zu erkennen). Ohne bekannten Arbeitsordner zählen nur absolute Pfade.
-// dir: Ordner, von dem aus der Befehl läuft (nach einem cd), cwd: Arbeitsordner der Session
+// Is the target outside the working folder? Temporary folders do not count, nor do unknown variables
+// (what they hold cannot be seen here). Without a known working folder only absolute paths count.
+// dir: folder the command runs from (after a cd), cwd: working folder of the session
 function outsideProject(target: string, dir: string, cwd: string, home: string): boolean {
   const t = homePath(target, home)
   if (t.includes('$') || t.includes('`')) return false
   if (!dir && !path.isAbsolute(t)) return false
   const abs = path.resolve(dir || '/', t)
-  // Unter Windows wird aus „/tmp/x“ „C:\tmp\x“ — für den Vergleich ohne Laufwerk und mit „/“
+  // On Windows "/tmp/x" becomes "C:\tmp\x"; compare without the drive and with "/"
   const unix = abs.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
   if (/^(?:\/private)?\/(?:tmp|var\/tmp)(?:\/|$)/.test(unix) || /\/AppData\/Local\/Temp(?:\/|$)/i.test(unix)) return false
   if (!cwd) return true
@@ -128,10 +128,10 @@ export interface ProtectedHit {
   target: string
 }
 
-// Erster Treffer in einem (ausgepackten) Shell-Befehl
+// First hit in an (unpacked) shell command
 export function protectedCommand(command: string, cwd: string, home: string): ProtectedHit | null {
   for (const line of [...command.split(/\r?\n/), ...expandCommand(command).commands]) {
-    // „cd ~/anderes && rm -rf build“: Das Ziel zählt vom Ordner aus, in den der Befehl vorher wechselt
+    // "cd ~/other && rm -rf build": the target counts from the folder the command switched to before
     let dir = cwd
     for (const segment of line.split(/&&|\|\||;|\|(?!\|)/)) {
       const words = shellWords(segment.trim())

@@ -21,7 +21,7 @@ commits are scanned for secrets, and the agent keeps short notes about your proj
 
 <img src="docs/images/hero.png" alt="OpenCognit CLI adding a field, then asking before a git push hidden inside bash -c">
 
-> <a id="status"></a>**Status: preview.** Version 0.1, not on npm yet. Commands and settings can still change.
+> <a id="status"></a>**Status: preview.** Version 0.1. Commands and settings can still change.
 
 ## Contents
 
@@ -52,6 +52,19 @@ commits are scanned for secrets, and the agent keeps short notes about your proj
 <img src="docs/images/secret.png" alt="The secret scan stops a commit that would include a Stripe key; the agent adds the file to .gitignore and commits the rest">
 
 ## Get started
+
+```bash
+# Linux and macOS
+curl -fsSL https://opencognit.com/install.sh | sh
+
+# Windows (PowerShell)
+irm https://opencognit.com/install.ps1 | iex
+
+# or with npm (Node.js 22+)
+npm install -g opencognit
+```
+
+From source:
 
 ```bash
 git clone https://github.com/OpenCognitOS/opencognit-cli
