@@ -111,10 +111,18 @@ export function runAcp(opts: AcpOptions): Promise<void> {
       })
     }
     let failure = ''
+    // text of a new step after tool calls starts a new paragraph instead of gluing on
+    let wrote = false
+    let paragraph = false
     const onEvent = (e: AgentEvent): void => {
+      if (e.type === 'tool' || e.type === 'blocked') paragraph = wrote
       switch (e.type) {
-        case 'text':
-          return notify(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: e.delta } })
+        case 'text': {
+          const text = paragraph ? `\n\n${e.delta}` : e.delta
+          paragraph = false
+          wrote = true
+          return notify(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+        }
         case 'tool':
           inputs.set(e.id, { tool: e.tool, input: e.input })
           if (announced.has(e.id)) return notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: e.id, title: titles.get(e.id), rawInput: inputs.get(e.id)?.input, status: 'in_progress' })
