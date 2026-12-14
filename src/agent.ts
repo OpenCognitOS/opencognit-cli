@@ -24,6 +24,10 @@ export interface UnpackedCommand {
 }
 
 export interface ApprovalRequest {
+  // tool call this approval is for, and its arguments
+  id: string
+  tool: string
+  input: Record<string, unknown>
   kind: 'edit' | 'bash' | 'guard'
   verb: string
   target: string
@@ -36,9 +40,9 @@ export interface ApprovalRequest {
 export type AgentEvent =
   | { type: 'text'; delta: string }
   | { type: 'text-end' }
-  | { type: 'tool'; id: string; verb: string; target: string }
+  | { type: 'tool'; id: string; verb: string; target: string; tool: string; input: Record<string, unknown> }
   | { type: 'tool-done'; id: string; outcome: ToolOutcome }
-  | { type: 'blocked'; id: string; verb: string; target: string; reason: string; detail?: string[] }
+  | { type: 'blocked'; id: string; verb: string; target: string; reason: string; detail?: string[]; tool: string; input: Record<string, unknown> }
   | { type: 'notice'; tone: 'info' | 'warn' | 'error'; text: string }
 
 export interface AgentHooks {
@@ -160,32 +164,32 @@ export class Agent {
       const unpacked = this.unpack(command)
       if (verdict.blocked) {
         const reason = `Blocked by the guardrail “${verdict.blocked.rule.name}”: ${verdict.blocked.rule.message}`
-        hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason })
+        hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason, tool: call.name, input: call.input })
         return result(`${reason} Do not try to work around it; tell the user what you wanted to do.`, true)
       }
       const findings = await commitSecrets(this.cwd, command)
       if (findings.length) {
         const detail = findings.slice(0, 6).map((f) => `${f.file}  ${secretKindLabel(f.kind, 'en')}  ${f.excerpt}`)
-        hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'Secret scan stopped the commit.', detail })
+        hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'Secret scan stopped the commit.', detail, tool: call.name, input: call.input })
         return result(`Commit stopped by the secret scan. Found:\n${detail.join('\n')}\nRemove the secret from the commit (and add the file to .gitignore if it should never be committed), then commit again.`, true)
       }
       if (verdict.approval) {
-        const answer = await hooks.ask({ kind: 'guard', verb, target, command, rule: verdict.approval.rule, unpacked })
+        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'guard', verb, target, command, rule: verdict.approval.rule, unpacked })
         if (answer === 'no') return this.refused(call, hooks, verb, target)
         if (answer === 'always') this.allowRule(verdict.approval.rule.id)
       } else if (this.mode !== 'auto' && !this.allowBash) {
-        const answer = await hooks.ask({ kind: 'bash', verb, target, command, unpacked: unpacked.length > 1 ? unpacked : undefined })
+        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'bash', verb, target, command, unpacked: unpacked.length > 1 ? unpacked : undefined })
         if (answer === 'no') return this.refused(call, hooks, verb, target)
         if (answer === 'always') this.allowBash = true
       }
     } else if (tool.kind === 'edit' && this.mode === 'ask') {
-      const answer = await hooks.ask({ kind: 'edit', verb, target, preview: this.preview(call) })
+      const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'edit', verb, target, preview: this.preview(call) })
       if (answer === 'no') return this.refused(call, hooks, verb, target)
       if (answer === 'always') this.mode = 'edits'
     }
 
     if (tool.kind === 'edit') this.checkpoint(String(call.input.path ?? ''))
-    hooks.onEvent({ type: 'tool', id: call.id, verb, target })
+    hooks.onEvent({ type: 'tool', id: call.id, verb, target, tool: call.name, input: call.input })
     let outcome: ToolOutcome
     try {
       outcome = await tool.run(call.input, { cwd: this.cwd, signal, remember: (note) => this.memory.add(note) })
@@ -258,7 +262,7 @@ export class Agent {
   }
 
   private refused(call: ToolCall, hooks: AgentHooks, verb: string, target: string): ToolResult {
-    hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'You said no.' })
+    hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'You said no.', tool: call.name, input: call.input })
     return { id: call.id, name: call.name, content: 'The user refused this. Do not retry it another way; ask what they want instead.', isError: true }
   }
 

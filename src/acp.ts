@@ -1,0 +1,286 @@
+// ACP server (Agent Client Protocol: JSON-RPC 2.0, one message per line over stdio).
+// `opencognit --acp` lets apps like the OpenCognit desktop app or Zed drive this agent:
+// they show the conversation, and every approval goes back to them as session/request_permission.
+import readline from 'node:readline'
+import type { Readable, Writable } from 'node:stream'
+import type { Agent, AgentEvent, Answer, ApprovalRequest } from './agent.js'
+import { Sessions } from './sessions.js'
+
+export const ACP_PROTOCOL_VERSION = 1
+
+type Json = Record<string, unknown>
+
+export interface AcpOptions {
+  input: Readable
+  output: Writable
+  version: string
+  // a fresh agent for a working folder, optionally with a model ("provider/model")
+  createAgent: (cwd: string, model?: string) => Agent | { error: string }
+  sessionsFor: (cwd: string) => Sessions
+}
+
+const TOOL_KIND: Record<string, string> = {
+  read_file: 'read',
+  list_files: 'search',
+  search: 'search',
+  edit_file: 'edit',
+  write_file: 'edit',
+  bash: 'execute',
+  remember: 'other',
+}
+
+interface Open {
+  agent: Agent
+  sessions: Sessions
+  meta: { id: string; started: string; title: string }
+}
+
+// The file change of an edit as ACP diff content
+function diffContent(tool: string, input: Json): Json[] | undefined {
+  const path = typeof input.path === 'string' ? input.path : ''
+  if (tool === 'edit_file') return [{ type: 'diff', path, oldText: String(input.old_text ?? ''), newText: String(input.new_text ?? '') }]
+  if (tool === 'write_file') return [{ type: 'diff', path, oldText: null, newText: String(input.content ?? '') }]
+  return undefined
+}
+
+const promptText = (blocks: unknown): string =>
+  (Array.isArray(blocks) ? (blocks as Json[]) : [])
+    .map((b) => {
+      if (b.type === 'text') return String(b.text ?? '')
+      if (b.type === 'resource') {
+        const r = (b.resource ?? {}) as Json
+        return typeof r.text === 'string' ? `\n<file uri="${String(r.uri ?? '')}">\n${r.text}\n</file>\n` : ''
+      }
+      if (b.type === 'resource_link') return ` ${String(b.uri ?? b.name ?? '')} `
+      return ''
+    })
+    .join('')
+    .trim()
+
+export function runAcp(opts: AcpOptions): Promise<void> {
+  const sessions = new Map<string, Open>()
+  const pending = new Map<number, (result: unknown) => void>()
+  let nextId = 1
+
+  const send = (msg: Json): void => void opts.output.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
+  const notify = (sessionId: string, update: Json): void => send({ method: 'session/update', params: { sessionId, update } })
+  const request = (method: string, params: Json): Promise<unknown> =>
+    new Promise((resolve) => {
+      const id = nextId++
+      pending.set(id, resolve)
+      send({ id, method, params })
+    })
+
+  const open = (cwd: string, id: string, existing?: { started: string; title: string }, model?: string): Open | { error: string } => {
+    const agent = opts.createAgent(cwd, model)
+    if ('error' in agent) return agent
+    return { agent, sessions: opts.sessionsFor(cwd), meta: { id, started: existing?.started ?? new Date().toISOString(), title: existing?.title ?? '' } }
+  }
+
+  const models = (o: Open): Json => ({
+    currentModelId: o.agent.provider.model,
+    availableModels: [{ modelId: o.agent.provider.model, name: `${o.agent.provider.model} (${o.agent.provider.label})` }],
+  })
+
+  const save = (o: Open): void => {
+    try {
+      o.sessions.save({ ...o.meta, updated: new Date().toISOString(), model: o.agent.provider.model, messages: o.agent.messages })
+    } catch {
+      // best effort
+    }
+  }
+
+  const prompt = async (sessionId: string, o: Open, text: string): Promise<Json> => {
+    if (!o.meta.title) o.meta.title = text.slice(0, 80)
+    const announced = new Set<string>()
+    const inputs = new Map<string, { tool: string; input: Json }>()
+    const announce = (id: string, tool: string, input: Json, title: string, status: string): void => {
+      announced.add(id)
+      inputs.set(id, { tool, input })
+      const path = typeof input.path === 'string' ? input.path : undefined
+      notify(sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId: id,
+        title,
+        kind: TOOL_KIND[tool] ?? 'other',
+        status,
+        rawInput: input,
+        ...(path ? { locations: [{ path }] } : {}),
+      })
+    }
+    let failure = ''
+    const onEvent = (e: AgentEvent): void => {
+      switch (e.type) {
+        case 'text':
+          return notify(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: e.delta } })
+        case 'tool':
+          inputs.set(e.id, { tool: e.tool, input: e.input })
+          if (announced.has(e.id)) return notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: e.id, status: 'in_progress' })
+          return announce(e.id, e.tool, e.input, `${e.verb} ${e.target}`, 'in_progress')
+        case 'tool-done': {
+          const call = inputs.get(e.id)
+          const diff = call && !e.outcome.isError ? diffContent(call.tool, call.input) : undefined
+          return notify(sessionId, {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: e.id,
+            status: e.outcome.isError ? 'failed' : 'completed',
+            rawOutput: e.outcome.content,
+            content: diff ?? [{ type: 'content', content: { type: 'text', text: e.outcome.content } }],
+          })
+        }
+        case 'blocked':
+          if (!announced.has(e.id)) announce(e.id, e.tool, e.input, `${e.verb} ${e.target}`, 'pending')
+          return notify(sessionId, {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: e.id,
+            status: 'failed',
+            rawOutput: [e.reason, ...(e.detail ?? [])].join('\n'),
+            content: [{ type: 'content', content: { type: 'text', text: [e.reason, ...(e.detail ?? [])].join('\n') } }],
+          })
+        case 'notice':
+          if (e.tone === 'error') failure = e.text
+          return notify(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n${e.text}\n` } })
+        default:
+          return
+      }
+    }
+    // The client decides every approval; guardrail matches say why they ask
+    const ask = async (req: ApprovalRequest): Promise<Answer> => {
+      const title = req.kind === 'guard' && req.rule ? `${req.verb} ${req.target} (guardrail: ${req.rule.name})` : `${req.verb} ${req.target}`
+      announce(req.id, req.tool, req.input, title, 'pending')
+      const diff = diffContent(req.tool, req.input)
+      if (diff) notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: req.id, content: diff })
+      const result = (await request('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: req.id, title, kind: TOOL_KIND[req.tool] ?? 'other', status: 'pending', rawInput: req.input, ...(diff ? { content: diff } : {}) },
+        options: [
+          { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'allow_always', name: req.kind === 'guard' ? 'Always in this project' : 'Allow for this session', kind: 'allow_always' },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+        ],
+      })) as { outcome?: { outcome?: string; optionId?: string } } | undefined
+      const chosen = result?.outcome?.outcome === 'selected' ? result.outcome.optionId : undefined
+      return chosen === 'allow_always' ? 'always' : chosen === 'allow_once' ? 'once' : 'no'
+    }
+    let cancelled = false
+    const onCancel = (): void => {
+      cancelled = true
+    }
+    cancelHooks.set(sessionId, onCancel)
+    try {
+      await o.agent.run(text, { onEvent, ask })
+    } finally {
+      cancelHooks.delete(sessionId)
+      save(o)
+    }
+    if (o.agent.context) notify(sessionId, { sessionUpdate: 'usage_update', used: o.agent.context, size: 0 })
+    if (failure && !cancelled) throw Object.assign(new Error(failure), { code: -32000 })
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' }
+  }
+
+  const cancelHooks = new Map<string, () => void>()
+
+  const handle = async (method: string, params: Json): Promise<unknown> => {
+    switch (method) {
+      case 'initialize':
+        return {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          agentCapabilities: { loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: true } },
+          authMethods: [],
+          agentInfo: { name: 'opencognit', title: 'OpenCognit', version: opts.version },
+        }
+      case 'authenticate':
+        return {}
+      case 'session/new': {
+        const id = Sessions.newId()
+        const o = open(String(params.cwd ?? process.cwd()), id)
+        if ('error' in o) throw Object.assign(new Error(o.error), { code: -32000 })
+        sessions.set(id, o)
+        return { sessionId: id, models: models(o) }
+      }
+      case 'session/load': {
+        const id = String(params.sessionId ?? '')
+        const cwd = String(params.cwd ?? process.cwd())
+        const stored = opts.sessionsFor(cwd).load(id)
+        const o = open(cwd, id, stored ?? undefined)
+        if ('error' in o) throw Object.assign(new Error(o.error), { code: -32000 })
+        if (stored) {
+          o.agent.messages = stored.messages
+          // play the history back so the client can show it
+          for (const m of stored.messages) {
+            if (m.role === 'user') notify(id, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: m.content } })
+            else if (m.role === 'assistant' && m.text) notify(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: m.text } })
+          }
+        }
+        sessions.set(id, o)
+        return { models: models(o) }
+      }
+      case 'session/prompt': {
+        const id = String(params.sessionId ?? '')
+        const o = sessions.get(id)
+        if (!o) throw Object.assign(new Error(`Unknown session ${id}`), { code: -32602 })
+        if (o.agent.running) throw Object.assign(new Error('A prompt is already running in this session'), { code: -32000 })
+        return prompt(id, o, promptText(params.prompt))
+      }
+      case 'session/set_model': {
+        const id = String(params.sessionId ?? '')
+        const o = sessions.get(id)
+        if (!o) throw Object.assign(new Error(`Unknown session ${id}`), { code: -32602 })
+        const next = open(o.agent.cwd, id, o.meta, String(params.modelId ?? ''))
+        if ('error' in next) throw Object.assign(new Error(next.error), { code: -32000 })
+        next.agent.messages = o.agent.messages
+        sessions.set(id, next)
+        return {}
+      }
+      case 'session/set_mode':
+      case 'session/set_config_option':
+        return {}
+      default:
+        throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
+    }
+  }
+
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: opts.input })
+    rl.on('line', (line) => {
+      let msg: Json
+      try {
+        msg = JSON.parse(line) as Json
+      } catch {
+        return send({ id: null, error: { code: -32700, message: 'Parse error' } })
+      }
+      const id = msg.id as number | string | undefined
+      const method = typeof msg.method === 'string' ? msg.method : undefined
+      // answer to one of our requests (permission)
+      if (!method && typeof id === 'number' && pending.has(id)) {
+        const resolveIt = pending.get(id)!
+        pending.delete(id)
+        return resolveIt(msg.error ? undefined : msg.result)
+      }
+      if (!method) return
+      const params = (msg.params ?? {}) as Json
+      if (id === undefined) {
+        // notifications
+        if (method === 'session/cancel') {
+          const sid = String(params.sessionId ?? '')
+          cancelHooks.get(sid)?.()
+          sessions.get(sid)?.agent.interrupt()
+          // waiting approvals count as rejected
+          for (const [pid, r] of pending) {
+            pending.delete(pid)
+            r({ outcome: { outcome: 'cancelled' } })
+          }
+        }
+        return
+      }
+      handle(method, params).then(
+        (result) => send({ id, result: result ?? {} }),
+        (err: Error & { code?: number }) => send({ id, error: { code: err.code ?? -32000, message: err.message } }),
+      )
+    })
+    rl.on('close', () => {
+      for (const o of sessions.values()) o.agent.interrupt()
+      resolve()
+    })
+  })
+}

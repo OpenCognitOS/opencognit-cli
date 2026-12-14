@@ -8,6 +8,7 @@ import { DEFAULT_GUARDRAILS } from './guard/guardrails.js'
 import { gitBranch, Memory, projectRoot } from './memory.js'
 import { createProvider } from './providers/index.js'
 import { History, Sessions } from './sessions.js'
+import { runAcp } from './acp.js'
 import { App } from './ui/App.js'
 import type { StartInfo } from './ui/StartBox.js'
 
@@ -28,12 +29,13 @@ Models
 Options
   -m, --model <provider/model>   model to use
   -p, --print                    one task, no interface (edits and commands are refused unless --yes)
+      --acp                      speak the Agent Client Protocol on stdio (for apps and editors)
   -y, --yes                      with --print: allow edits and commands (guardrails still apply)
   -v, --version                  version
   -h, --help                     this help`
 
-function parse(argv: string[]): { model?: string; print: boolean; yes: boolean; prompt: string; help: boolean; version: boolean } {
-  const out = { model: undefined as string | undefined, print: false, yes: false, prompt: '', help: false, version: false }
+function parse(argv: string[]): { model?: string; print: boolean; yes: boolean; prompt: string; help: boolean; version: boolean; acp: boolean } {
+  const out = { model: undefined as string | undefined, print: false, yes: false, prompt: '', help: false, version: false, acp: false }
   const rest: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -43,6 +45,7 @@ function parse(argv: string[]): { model?: string; print: boolean; yes: boolean; 
     else if (a === '-y' || a === '--yes') out.yes = true
     else if (a === '-h' || a === '--help') out.help = true
     else if (a === '-v' || a === '--version') out.version = true
+    else if (a === '--acp' || a === 'acp') out.acp = true
     else rest.push(a)
   }
   out.prompt = rest.join(' ').trim()
@@ -56,9 +59,28 @@ async function main(): Promise<void> {
   if (args.help) return void console.log(HELP)
   if (args.version) return void console.log(VERSION)
 
+  const config = loadConfig()
+
+  // Driven by an app over the Agent Client Protocol (stdin/stdout carry JSON-RPC, nothing else)
+  if (args.acp) {
+    await runAcp({
+      input: process.stdin,
+      output: process.stdout,
+      version: VERSION,
+      sessionsFor: (dir) => new Sessions(projectRoot(dir)),
+      createAgent: (dir, model) => {
+        const choice = resolveModel(config, model ?? args.model)
+        if ('error' in choice && !process.env.OPENCOGNIT_MOCK)
+          return { error: `${choice.error} Open \`opencognit\` in a terminal once to pick a provider and key.` }
+        const r = projectRoot(dir)
+        return new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), dir, r, new Memory(r), config)
+      },
+    })
+    return
+  }
+
   const cwd = process.cwd()
   const root = projectRoot(cwd)
-  const config = loadConfig()
   const memory = new Memory(root)
   const choice = resolveModel(config, args.model)
   const agent = 'error' in choice && !process.env.OPENCOGNIT_MOCK ? null : new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), cwd, root, memory, config)
