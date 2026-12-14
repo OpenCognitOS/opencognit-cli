@@ -7,8 +7,9 @@ export function mockProvider(file: string): Provider {
   const script = JSON.parse(fs.readFileSync(file, 'utf8')) as { text?: string; toolCalls?: { name: string; input: Record<string, unknown> }[] }[]
   let step = 0
   return {
-    label: 'Test script',
-    model: 'mock',
+    // demos and screenshots can show a model name (OPENCOGNIT_MOCK_MODEL="deepseek-chat|DeepSeek API")
+    label: process.env.OPENCOGNIT_MOCK_MODEL?.split('|')[1] ?? 'Test script',
+    model: process.env.OPENCOGNIT_MOCK_MODEL?.split('|')[0] ?? 'mock',
     async send({ onText }): Promise<Turn> {
       const turn = script[step++] ?? { text: '(end of script)' }
       for (const word of (turn.text ?? '').split(/(?<= )/)) {

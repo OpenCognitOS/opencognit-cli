@@ -227,7 +227,7 @@ export class Agent {
       }
       const findings = set.secretScan ? await commitSecrets(this.cwd, command) : []
       if (findings.length) {
-        const detail = findings.slice(0, 6).map((f) => `${f.file}  ${secretKindLabel(f.kind, 'en')}  ${f.excerpt}`)
+        const detail = findings.slice(0, 6).map((f) => `${f.file}  ${secretKindLabel(f.kind, 'en')}${f.excerpt !== f.file ? `  ${f.excerpt}` : ''}`)
         hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'Secret scan stopped the commit.', detail, tool: call.name, input: call.input })
         return result(`Commit stopped by the secret scan. Found:\n${detail.join('\n')}\nRemove the secret from the commit (and add the file to .gitignore if it should never be committed), then commit again.`, true)
       }

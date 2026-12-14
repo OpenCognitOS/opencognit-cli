@@ -26,8 +26,9 @@ Usage
   opencognit --model deepseek/deepseek-chat
 
 Models
-  deepseek/…  anthropic/…  openai/…  openrouter/…  mistral/…  zai/…  moonshot/…  ollama/…
-  Keys come from DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY and so on.
+  gemini/…  openrouter/…  groq/…  ollama/…  deepseek/…  anthropic/…  openai/…  mistral/…  zai/…  moonshot/…  cerebras/…
+  On first start opencognit asks for a provider and key. Keys can also come from
+  GEMINI_API_KEY, DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY and so on.
   Set a default with OPENCOGNIT_MODEL or "model" in the config file.
 
 Options
