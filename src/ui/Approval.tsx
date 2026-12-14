@@ -1,0 +1,56 @@
+import { Box, Text } from 'ink'
+import type { ApprovalRequest } from '../agent.js'
+import { Diff, Key, TitledBox } from './parts.js'
+import { C } from './theme.js'
+
+const VERDICT = {
+  blocked: { label: 'blocked', color: C.danger },
+  approval: { label: 'needs approval', color: C.warningText },
+  allowed: { label: 'allowed', color: C.success },
+} as const
+
+export function Approval({ req, width }: { req: ApprovalRequest; width: number }) {
+  const pad = Math.min(40, Math.max(...(req.unpacked ?? []).map((u) => u.command.length), 0) + 3)
+  return (
+    <TitledBox title="Approval needed" color={C.warning} width={width}>
+      {req.kind === 'edit' ? (
+        <Text>
+          <Text color={C.muted}>{`${req.verb} `}</Text>
+          <Text color={C.strong} bold>
+            {req.target}
+          </Text>
+          <Text color={C.muted}>?</Text>
+        </Text>
+      ) : (
+        <Text color={C.strong} bold wrap="wrap">
+          {req.command}
+        </Text>
+      )}
+      {req.preview ? <Diff lines={req.preview} max={16} /> : null}
+      {req.unpacked && req.unpacked.length > 1 ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Text color={C.faint}>{`Unpacked into ${req.unpacked.length} commands`}</Text>
+          {req.unpacked.map((u, i) => (
+            <Text key={i} wrap="truncate-end">
+              <Text color={C.text}>{'  ' + (u.command.length > 37 ? u.command.slice(0, 36) + '…' : u.command).padEnd(pad)}</Text>
+              <Text color={VERDICT[u.verdict].color}>{VERDICT[u.verdict].label}</Text>
+              {u.rule ? <Text color={C.faint}>{`   rule “${u.rule}”`}</Text> : null}
+            </Text>
+          ))}
+        </Box>
+      ) : req.rule ? (
+        <Box marginTop={1}>
+          <Text wrap="wrap">
+            <Text color={C.warningText}>{`rule “${req.rule.name}”  `}</Text>
+            <Text color={C.muted}>{req.rule.message}</Text>
+          </Text>
+        </Box>
+      ) : null}
+      <Box marginTop={1}>
+        <Key k="y" label={req.kind === 'edit' ? 'yes' : 'once'} />
+        <Key k="a" label={req.kind === 'guard' ? 'always in this project' : req.kind === 'edit' ? 'allow edits this session' : 'allow commands this session'} />
+        <Key k="n" label="no" />
+      </Box>
+    </TitledBox>
+  )
+}

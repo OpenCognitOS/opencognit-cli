@@ -1,0 +1,57 @@
+# OpenCognit CLI
+
+Coding agent for the terminal that asks first and remembers your project.
+
+> **Status: early, private.** Not released yet. Interfaces and commands can change.
+
+## What is different
+
+- **Guardrails on every shell command.** Commands are unpacked before they are checked (`bash -c`, `eval`, `$(…)`, chains, obfuscated forms), so a force push hidden inside a script still asks first. Destructive commands like `git reset --hard` or `rm -rf ~` are blocked outright.
+- **Secret scan before commits.** A commit that would include a key, a token or an `.env` file is stopped, with the finding shown.
+- **Project memory.** The agent saves short, lasting notes about your project (`/init`, or as it learns) and reads them at the start of every session. Notes live in your config folder, never in the repo.
+- **Any model.** Anthropic, DeepSeek, OpenAI, OpenRouter, Mistral, Z.ai, Moonshot, or local models through Ollama. Bring your own key.
+- **No telemetry.** Nothing is sent anywhere except to the model provider you choose.
+
+## Try it from source
+
+```bash
+npm install
+npm run build
+export DEEPSEEK_API_KEY=…        # or ANTHROPIC_API_KEY, OPENAI_API_KEY …
+node dist/cli.js                  # or: npm link, then `opencognit`
+```
+
+```
+opencognit                         start in the current folder
+opencognit "fix the failing test"  start with a first task
+opencognit -p "explain src/app.ts" one task, no interface
+opencognit --model ollama/qwen3-coder
+```
+
+In the session: `/init` learn this project · `/memory` · `/rules` · `/model` · `/clear` · `/help` ·
+`⇧Tab` change how much it may do without asking · `Esc` interrupt.
+
+## Approval modes
+
+| Mode | Edits | Shell commands | Guardrail matches |
+|---|---|---|---|
+| asks before edits (default) | ask | ask | ask, or blocked |
+| edits allowed | run | ask | ask, or blocked |
+| runs without asking | run | run | ask, or blocked |
+
+Guardrail approvals can be allowed for good per project (`a` in the approval box).
+
+## Development
+
+```bash
+npm test          # unit tests (vitest)
+npm run typecheck
+npm run dev       # run from source with tsx
+OPENCOGNIT_MOCK=script.json node dist/cli.js   # scripted model for demos and tests
+```
+
+The guardrail rules, command unpacking and secret scan in `src/guard/` are shared with the [OpenCognit](https://opencognit.com) desktop app.
+
+## License
+
+MIT

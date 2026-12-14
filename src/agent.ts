@@ -1,0 +1,243 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { type Config, saveConfig } from './config.js'
+import { commitSecrets } from './guard/commit-secrets.js'
+import { expandCommand, withoutHeredocs } from './guard/command-expand.js'
+import { compileGuardrails, DEFAULT_GUARDRAILS, evaluateLine, localizeGuardrail, type CompiledRule, type GuardrailRule } from './guard/guardrails.js'
+import { judgeCommand } from './guard/judge.js'
+import { secretKindLabel, type SecretFinding } from './guard/secret-scan.js'
+import { gitBranch, type Memory } from './memory.js'
+import type { Message, Provider, ToolCall, ToolResult, Usage } from './providers/types.js'
+import { editDiff, rel, toolByName, TOOLS, type DiffLine, type ToolOutcome } from './tools.js'
+
+export type Mode = 'ask' | 'edits' | 'auto'
+export const MODES: Mode[] = ['ask', 'edits', 'auto']
+export const MODE_LABEL: Record<Mode, string> = { ask: 'asks before edits', edits: 'edits allowed', auto: 'runs without asking' }
+
+export type Answer = 'once' | 'always' | 'no'
+
+export interface UnpackedCommand {
+  command: string
+  verdict: 'blocked' | 'approval' | 'allowed'
+  rule?: string
+}
+
+export interface ApprovalRequest {
+  kind: 'edit' | 'bash' | 'guard'
+  verb: string
+  target: string
+  command?: string
+  rule?: GuardrailRule
+  unpacked?: UnpackedCommand[]
+  preview?: DiffLine[]
+}
+
+export type AgentEvent =
+  | { type: 'text'; delta: string }
+  | { type: 'text-end' }
+  | { type: 'tool'; id: string; verb: string; target: string }
+  | { type: 'tool-done'; id: string; outcome: ToolOutcome }
+  | { type: 'blocked'; id: string; verb: string; target: string; reason: string; detail?: string[] }
+  | { type: 'notice'; tone: 'info' | 'warn' | 'error'; text: string }
+
+export interface AgentHooks {
+  onEvent: (e: AgentEvent) => void
+  ask: (req: ApprovalRequest) => Promise<Answer>
+}
+
+const ENGLISH_RULES = DEFAULT_GUARDRAILS.map((r) => localizeGuardrail(r, 'en'))
+
+export class Agent {
+  messages: Message[] = []
+  usage: Usage = { input: 0, output: 0 }
+  // input tokens of the last request: how full the context is
+  context = 0
+  mode: Mode = 'ask'
+  private allowBash = false
+  private controller: AbortController | null = null
+  private rules: CompiledRule[]
+
+  constructor(
+    readonly provider: Provider,
+    readonly cwd: string,
+    readonly root: string,
+    readonly memory: Memory,
+    readonly config: Config,
+  ) {
+    this.rules = compileGuardrails(ENGLISH_RULES).compiled
+  }
+
+  get ruleCount(): number {
+    return this.rules.length
+  }
+
+  get allowedRules(): string[] {
+    return this.config.allowedRules?.[this.root] ?? []
+  }
+
+  get running(): boolean {
+    return this.controller !== null
+  }
+
+  interrupt(): void {
+    this.controller?.abort()
+  }
+
+  systemPrompt(): string {
+    const notes = this.memory.notes()
+    const branch = gitBranch(this.cwd)
+    return [
+      'You are OpenCognit, a coding agent working in the user’s terminal, in their project.',
+      `Working folder: ${this.cwd}${branch ? ` (git branch ${branch})` : ''}. OS: ${os.platform()}. Date: ${new Date().toISOString().slice(0, 10)}.`,
+      '',
+      'How you work:',
+      '- Look before you change: read files and search before editing. Make the smallest change that does the job.',
+      '- Use edit_file for changes and write_file only for new files. Run tests or builds when the project has them.',
+      '- Every edit and shell command may need the user’s approval. If one is refused or blocked, do not try another way around it: say what you wanted and why.',
+      '- Never put secrets into files that get committed.',
+      '- When you learn a lasting fact about this project (a convention, a decision, where something lives), save it with remember. Keep notes short.',
+      '- Answer briefly and plainly. Say what you changed and what is left, without filler.',
+      ...(notes.length ? ['', 'What you remember about this project:', ...notes.slice(-200).map((n) => `- ${n.text}`)] : []),
+    ].join('\n')
+  }
+
+  async run(prompt: string, hooks: AgentHooks): Promise<void> {
+    this.controller = new AbortController()
+    const signal = this.controller.signal
+    this.messages.push({ role: 'user', content: prompt })
+    try {
+      for (let step = 0; step < 80; step++) {
+        const turn = await this.provider.send({
+          system: this.systemPrompt(),
+          messages: this.messages,
+          tools: TOOLS.map((t) => t.spec),
+          signal,
+          onText: (delta) => hooks.onEvent({ type: 'text', delta }),
+        })
+        hooks.onEvent({ type: 'text-end' })
+        this.messages.push({ role: 'assistant', text: turn.text, toolCalls: turn.toolCalls, raw: turn.raw })
+        this.usage.input += turn.usage.input
+        this.usage.output += turn.usage.output
+        this.context = turn.usage.input + turn.usage.output
+        if (turn.stop === 'refusal') hooks.onEvent({ type: 'notice', tone: 'warn', text: 'The model declined this request.' })
+        if (turn.stop === 'length') hooks.onEvent({ type: 'notice', tone: 'warn', text: 'The answer hit the length limit and was cut off.' })
+        if (!turn.toolCalls.length) break
+        const results: ToolResult[] = []
+        for (const call of turn.toolCalls) {
+          results.push(signal.aborted ? { id: call.id, name: call.name, content: 'Interrupted by the user.', isError: true } : await this.handle(call, hooks, signal))
+        }
+        this.messages.push({ role: 'tool', results })
+        if (signal.aborted) break
+      }
+    } catch (err) {
+      hooks.onEvent({ type: 'text-end' })
+      if (signal.aborted) hooks.onEvent({ type: 'notice', tone: 'info', text: 'Interrupted.' })
+      else hooks.onEvent({ type: 'notice', tone: 'error', text: errorText(err) })
+      // keep the conversation valid: drop a dangling assistant turn with unanswered tool calls
+      const last = this.messages.at(-1)
+      if (last?.role === 'assistant' && last.toolCalls.length) this.messages.pop()
+    } finally {
+      this.controller = null
+    }
+  }
+
+  private async handle(call: ToolCall, hooks: AgentHooks, signal: AbortSignal): Promise<ToolResult> {
+    const tool = toolByName(call.name)
+    const result = (content: string, isError = false): ToolResult => ({ id: call.id, name: call.name, content, isError })
+    if (!tool) return result(`Unknown tool ${call.name}.`, true)
+    if ('_invalid' in call.input) return result('The tool arguments were not valid JSON.', true)
+    const [verb, rawTarget] = tool.describe(call.input)
+    const target = tool.kind === 'edit' || tool.kind === 'read' ? rel(this.cwd, path.resolve(this.cwd, rawTarget)) : rawTarget
+
+    // decide whether it may run
+    if (tool.kind === 'bash') {
+      const command = String(call.input.command ?? '')
+      const verdict = judgeCommand(command, this.rules, this.allowedRules)
+      const unpacked = this.unpack(command)
+      if (verdict.blocked) {
+        const reason = `Blocked by the guardrail “${verdict.blocked.rule.name}”: ${verdict.blocked.rule.message}`
+        hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason })
+        return result(`${reason} Do not try to work around it; tell the user what you wanted to do.`, true)
+      }
+      const findings = await commitSecrets(this.cwd, command)
+      if (findings.length) {
+        const detail = findings.slice(0, 6).map((f) => `${f.file}  ${secretKindLabel(f.kind, 'en')}  ${f.excerpt}`)
+        hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'Secret scan stopped the commit.', detail })
+        return result(`Commit stopped by the secret scan. Found:\n${detail.join('\n')}\nRemove the secret from the commit (and add the file to .gitignore if it should never be committed), then commit again.`, true)
+      }
+      if (verdict.approval) {
+        const answer = await hooks.ask({ kind: 'guard', verb, target, command, rule: verdict.approval.rule, unpacked })
+        if (answer === 'no') return this.refused(call, hooks, verb, target)
+        if (answer === 'always') this.allowRule(verdict.approval.rule.id)
+      } else if (this.mode !== 'auto' && !this.allowBash) {
+        const answer = await hooks.ask({ kind: 'bash', verb, target, command, unpacked: unpacked.length > 1 ? unpacked : undefined })
+        if (answer === 'no') return this.refused(call, hooks, verb, target)
+        if (answer === 'always') this.allowBash = true
+      }
+    } else if (tool.kind === 'edit' && this.mode === 'ask') {
+      const answer = await hooks.ask({ kind: 'edit', verb, target, preview: this.preview(call) })
+      if (answer === 'no') return this.refused(call, hooks, verb, target)
+      if (answer === 'always') this.mode = 'edits'
+    }
+
+    hooks.onEvent({ type: 'tool', id: call.id, verb, target })
+    let outcome: ToolOutcome
+    try {
+      outcome = await tool.run(call.input, { cwd: this.cwd, signal, remember: (note) => this.memory.add(note) })
+    } catch (err) {
+      outcome = { content: errorText(err), isError: true, note: 'failed' }
+    }
+    hooks.onEvent({ type: 'tool-done', id: call.id, outcome })
+    return result(outcome.content, outcome.isError)
+  }
+
+  private refused(call: ToolCall, hooks: AgentHooks, verb: string, target: string): ToolResult {
+    hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'You said no.' })
+    return { id: call.id, name: call.name, content: 'The user refused this. Do not retry it another way; ask what they want instead.', isError: true }
+  }
+
+  // Each part of a shell command as the guardrails see it
+  private unpack(command: string): UnpackedCommand[] {
+    const { commands } = expandCommand(withoutHeredocs(command))
+    // the outer `bash -c "…"` adds nothing once its inner commands are listed
+    const shown = commands.length > 1 ? commands.filter((c) => !/^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c\b/.test(c)) : commands
+    return shown.map((c) => {
+      const v = evaluateLine(c, this.rules, this.allowedRules)
+      return v.blocked
+        ? { command: c, verdict: 'blocked', rule: v.blocked.rule.name }
+        : v.approval
+          ? { command: c, verdict: 'approval', rule: v.approval.rule.name }
+          : { command: c, verdict: 'allowed' }
+    })
+  }
+
+  private preview(call: ToolCall): DiffLine[] | undefined {
+    if (call.name !== 'edit_file') return undefined
+    try {
+      const before = fs.readFileSync(path.resolve(this.cwd, String(call.input.path)), 'utf8')
+      const oldText = String(call.input.old_text ?? '')
+      const at = before.indexOf(oldText)
+      return oldText && at >= 0 ? editDiff(before, at, oldText, String(call.input.new_text ?? '')) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private allowRule(id: string): void {
+    const allowed = { ...this.config.allowedRules }
+    allowed[this.root] = [...new Set([...(allowed[this.root] ?? []), id])]
+    this.config.allowedRules = allowed
+    saveConfig(this.config)
+  }
+}
+
+export function errorText(err: unknown): string {
+  if (err instanceof Error) {
+    const status = (err as { status?: number }).status
+    return status ? `${status}: ${err.message}` : err.message
+  }
+  return String(err)
+}
+
+export type { SecretFinding }

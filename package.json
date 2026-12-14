@@ -1,0 +1,38 @@
+{
+  "name": "opencognit",
+  "version": "0.1.0",
+  "description": "Coding agent for the terminal that asks first and remembers your project",
+  "license": "MIT",
+  "author": "OpenCognit",
+  "homepage": "https://opencognit.com",
+  "type": "module",
+  "bin": {
+    "opencognit": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx src/cli.tsx",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "ink": "^8.0.0",
+    "openai": "^7.74.0",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "ink-testing-library": "^4.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0",
+    "vitest": "^5.1.2"
+  }
+}

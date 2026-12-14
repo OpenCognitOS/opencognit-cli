@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+import path from 'node:path'
+import os from 'node:os'
+import { render } from 'ink'
+import { Agent, MODE_LABEL, type Answer } from './agent.js'
+import { loadConfig, resolveModel } from './config.js'
+import { DEFAULT_GUARDRAILS } from './guard/guardrails.js'
+import { gitBranch, Memory, projectRoot } from './memory.js'
+import { createProvider } from './providers/index.js'
+import { App } from './ui/App.js'
+import type { StartInfo } from './ui/StartBox.js'
+
+export const VERSION = '0.1.0'
+
+const HELP = `opencognit ${VERSION}: coding agent that asks first and remembers your project
+
+Usage
+  opencognit [task]              start, optionally with a first task
+  opencognit -p "task"           run one task without the interface and print the answer
+  opencognit --model deepseek/deepseek-chat
+
+Models
+  deepseek/…  anthropic/…  openai/…  openrouter/…  mistral/…  zai/…  moonshot/…  ollama/…
+  Keys come from DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY and so on.
+  Set a default with OPENCOGNIT_MODEL or "model" in the config file.
+
+Options
+  -m, --model <provider/model>   model to use
+  -p, --print                    one task, no interface (edits and commands are refused unless --yes)
+  -y, --yes                      with --print: allow edits and commands (guardrails still apply)
+  -v, --version                  version
+  -h, --help                     this help`
+
+function parse(argv: string[]): { model?: string; print: boolean; yes: boolean; prompt: string; help: boolean; version: boolean } {
+  const out = { model: undefined as string | undefined, print: false, yes: false, prompt: '', help: false, version: false }
+  const rest: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '-m' || a === '--model') out.model = argv[++i]
+    else if (a.startsWith('--model=')) out.model = a.slice(8)
+    else if (a === '-p' || a === '--print') out.print = true
+    else if (a === '-y' || a === '--yes') out.yes = true
+    else if (a === '-h' || a === '--help') out.help = true
+    else if (a === '-v' || a === '--version') out.version = true
+    else rest.push(a)
+  }
+  out.prompt = rest.join(' ').trim()
+  return out
+}
+
+const home = (p: string): string => (p.startsWith(os.homedir()) ? '~' + p.slice(os.homedir().length) : p)
+
+async function main(): Promise<void> {
+  const args = parse(process.argv.slice(2))
+  if (args.help) return void console.log(HELP)
+  if (args.version) return void console.log(VERSION)
+
+  const cwd = process.cwd()
+  const root = projectRoot(cwd)
+  const config = loadConfig()
+  const memory = new Memory(root)
+  const choice = resolveModel(config, args.model)
+  const agent = 'error' in choice && !process.env.OPENCOGNIT_MOCK ? null : new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), cwd, root, memory, config)
+
+  if (args.print) {
+    if (!agent) {
+      console.error((choice as { error: string }).error)
+      process.exit(2)
+    }
+    if (!args.prompt) {
+      console.error('Give the task after -p.')
+      process.exit(2)
+    }
+    if (args.yes) agent.mode = 'auto'
+    let failed = false
+    await agent.run(args.prompt, {
+      onEvent: (e) => {
+        if (e.type === 'text') process.stdout.write(e.delta)
+        else if (e.type === 'text-end') process.stdout.write('\n')
+        else if (e.type === 'blocked') process.stderr.write(`✕ ${e.verb} ${e.target}: ${e.reason}\n`)
+        else if (e.type === 'notice') {
+          if (e.tone === 'error') failed = true
+          process.stderr.write(`${e.text}\n`)
+        }
+      },
+      // without the interface nobody can answer: guardrail approvals are refused, the rest follows --yes
+      ask: async (req): Promise<Answer> => (args.yes && req.kind !== 'guard' ? 'once' : 'no'),
+    })
+    process.exit(failed ? 1 : 0)
+  }
+
+  const notes = memory.notes()
+  const info: StartInfo = {
+    version: VERSION,
+    model: agent ? agent.provider.model : null,
+    provider: agent ? agent.provider.label : null,
+    error: 'error' in choice && !agent ? choice.error : null,
+    folder: home(cwd),
+    branch: gitBranch(cwd),
+    notes: notes.length,
+    lastNote: notes.at(-1)?.text ?? null,
+    rules: DEFAULT_GUARDRAILS.length,
+    mode: MODE_LABEL[agent?.mode ?? 'ask'],
+  }
+  const app = render(<App agent={agent} info={info} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
+  await app.waitUntilExit()
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : err)
+  process.exit(1)
+})
+
+export { path }

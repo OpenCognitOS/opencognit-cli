@@ -1,0 +1,126 @@
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { Agent, type AgentEvent, type Answer, type ApprovalRequest } from './agent'
+import { Memory } from './memory'
+import type { Provider, Turn } from './providers/types'
+
+// Provider that plays a fixed list of turns
+function scripted(turns: Partial<Turn>[]): Provider & { seen: number } {
+  let i = 0
+  return {
+    label: 'test',
+    model: 'test',
+    seen: 0,
+    async send({ onText }) {
+      this.seen++
+      const t = turns[i++] ?? { text: 'done' }
+      if (t.text) onText(t.text)
+      const toolCalls = (t.toolCalls ?? []).map((c, k) => ({ ...c, id: c.id || `c${i}_${k}` }))
+      return { text: t.text ?? '', toolCalls, usage: { input: 10, output: 5 }, stop: toolCalls.length ? 'tools' : 'end' }
+    },
+  }
+}
+
+let dir: string
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-agent-'))
+  process.env.OPENCOGNIT_HOME = path.join(dir, '.home')
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: dir, stdio: 'ignore' })
+  git('init', '-q')
+  git('config', 'user.email', 'test@example.com')
+  git('config', 'user.name', 'Test')
+  fs.writeFileSync(path.join(dir, 'app.ts'), 'const a = 1\nconst b = 2\n')
+})
+
+function run(provider: Provider, answers: Answer[], prompt = 'go') {
+  const agent = new Agent(provider, dir, dir, new Memory(dir), {})
+  const events: AgentEvent[] = []
+  const asked: ApprovalRequest[] = []
+  return {
+    agent,
+    events,
+    asked,
+    done: agent.run(prompt, {
+      onEvent: (e) => events.push(e),
+      ask: async (req) => {
+        asked.push(req)
+        return answers.shift() ?? 'no'
+      },
+    }),
+  }
+}
+
+const edit = { id: '', name: 'edit_file', input: { path: 'app.ts', old_text: 'const b = 2', new_text: 'const b = 3' } }
+
+describe('agent', () => {
+  it('asks before an edit and applies it after yes', async () => {
+    const r = run(scripted([{ toolCalls: [edit] }, { text: 'changed' }]), ['once'])
+    await r.done
+    expect(r.asked[0].kind).toBe('edit')
+    expect(r.asked[0].preview?.some((l) => l.sign === '+' && l.text === 'const b = 3')).toBe(true)
+    expect(fs.readFileSync(path.join(dir, 'app.ts'), 'utf8')).toContain('const b = 3')
+  })
+
+  it('leaves the file alone when the user says no and tells the model', async () => {
+    const p = scripted([{ toolCalls: [edit] }, { text: 'ok' }])
+    const r = run(p, ['no'])
+    await r.done
+    expect(fs.readFileSync(path.join(dir, 'app.ts'), 'utf8')).toContain('const b = 2')
+    const tool = r.agent.messages.find((m) => m.role === 'tool')
+    expect(tool && tool.role === 'tool' && tool.results[0].isError).toBe(true)
+  })
+
+  it('"always" for edits switches the session to edits allowed', async () => {
+    const second = { ...edit, input: { path: 'app.ts', old_text: 'const a = 1', new_text: 'const a = 0' } }
+    const r = run(scripted([{ toolCalls: [edit] }, { toolCalls: [second] }, { text: 'ok' }]), ['always'])
+    await r.done
+    expect(r.asked).toHaveLength(1)
+    expect(r.agent.mode).toBe('edits')
+    expect(fs.readFileSync(path.join(dir, 'app.ts'), 'utf8')).toBe('const a = 0\nconst b = 3\n')
+  })
+
+  it('blocks a destructive command without asking', async () => {
+    const r = run(scripted([{ toolCalls: [{ id: '', name: 'bash', input: { command: 'git reset --hard HEAD~3' } }] }, { text: 'ok' }]), [])
+    await r.done
+    expect(r.asked).toHaveLength(0)
+    expect(r.events.some((e) => e.type === 'blocked' && e.reason.includes('Destroy git history'))).toBe(true)
+  })
+
+  it('unpacks bash -c and asks for the part a rule flags, even in auto mode', async () => {
+    const r = run(scripted([{ toolCalls: [{ id: '', name: 'bash', input: { command: 'bash -c "echo hi && git push origin main"' } }] }, { text: 'ok' }]), ['no'])
+    r.agent.mode = 'auto'
+    await r.done
+    expect(r.asked[0].kind).toBe('guard')
+    expect(r.asked[0].rule?.id).toBe('approval-git-push')
+    expect(r.asked[0].unpacked?.find((u) => u.command.startsWith('git push'))?.verdict).toBe('approval')
+  })
+
+  it('runs harmless commands in auto mode without asking', async () => {
+    const r = run(scripted([{ toolCalls: [{ id: '', name: 'bash', input: { command: 'echo hello' } }] }, { text: 'ok' }]), [])
+    r.agent.mode = 'auto'
+    await r.done
+    expect(r.asked).toHaveLength(0)
+    const done = r.events.find((e) => e.type === 'tool-done')
+    expect(done && done.type === 'tool-done' && done.outcome.content).toContain('hello')
+  })
+
+  it('stops a commit that would include a secret', async () => {
+    fs.writeFileSync(path.join(dir, '.env.local'), 'STRIPE_SECRET_KEY=sk_live_' + 'a1B2c3D4e5F6g7H8i9J0kLmN\n')
+    const r = run(scripted([{ toolCalls: [{ id: '', name: 'bash', input: { command: 'git add -A && git commit -m "wip"' } }] }, { text: 'ok' }]), ['once'])
+    r.agent.mode = 'auto'
+    await r.done
+    const blocked = r.events.find((e) => e.type === 'blocked')
+    expect(blocked && blocked.type === 'blocked' && blocked.reason).toContain('Secret scan')
+    expect(execFileSync('git', ['rev-list', '--all', '--count'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()).toBe('0')
+  })
+
+  it('remembers notes for the next session', async () => {
+    const r = run(scripted([{ toolCalls: [{ id: '', name: 'remember', input: { note: 'tests run with vitest' } }] }, { text: 'ok' }]), [])
+    await r.done
+    expect(new Memory(dir).notes().map((n) => n.text)).toEqual(['tests run with vitest'])
+    expect(r.agent.systemPrompt()).toContain('tests run with vitest')
+  })
+})

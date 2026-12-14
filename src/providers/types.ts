@@ -1,0 +1,52 @@
+export interface ToolCall {
+  id: string
+  name: string
+  input: Record<string, unknown>
+}
+
+export interface ToolResult {
+  id: string
+  name: string
+  content: string
+  isError?: boolean
+}
+
+// One conversation in a provider-neutral shape. `raw` keeps the provider's own assistant
+// content (e.g. Anthropic thinking blocks) so it can be sent back unchanged.
+export type Message =
+  | { role: 'user'; content: string }
+  | { role: 'assistant'; text: string; toolCalls: ToolCall[]; raw?: { provider: string; content: unknown } }
+  | { role: 'tool'; results: ToolResult[] }
+
+export interface ToolSpec {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+export interface Usage {
+  input: number
+  output: number
+}
+
+export interface Turn {
+  text: string
+  toolCalls: ToolCall[]
+  raw?: { provider: string; content: unknown }
+  usage: Usage
+  stop: 'end' | 'tools' | 'length' | 'refusal'
+}
+
+export interface SendOptions {
+  system: string
+  messages: Message[]
+  tools: ToolSpec[]
+  signal?: AbortSignal
+  onText: (delta: string) => void
+}
+
+export interface Provider {
+  label: string
+  model: string
+  send(options: SendOptions): Promise<Turn>
+}
