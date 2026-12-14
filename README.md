@@ -33,8 +33,21 @@ opencognit -p "explain src/app.ts" one task, no interface
 opencognit --model ollama/qwen3-coder
 ```
 
-In the session: `/init` learn this project · `/memory` · `/rules` · `/model` · `/clear` · `/help` ·
-`⇧Tab` change how much it may do without asking · `Esc` interrupt.
+Type `/` in the session for the command menu:
+
+| Command | What it does |
+|---|---|
+| `/init` | look around and save what matters about this project |
+| `/model` | switch provider or model (the conversation stays) |
+| `/mode` | how much it may do without asking (also `⇧Tab`) |
+| `/resume` | continue an earlier conversation in this project |
+| `/undo` | put back the files the agent changed in its last task |
+| `/diff` · `/review` · `/commit` | see, review and commit the changes (secret scan included) |
+| `/compact` | summarize the conversation to free up context |
+| `/memory` · `/forget` | what it remembers, remove a note |
+| `/rules` · `/cost` · `/clear` · `/help` · `/exit` | |
+
+Keys: `↑↓` earlier prompts · `\` + `Enter` new line · `Esc` interrupt · `Ctrl+C` twice to quit.
 
 ## Approval modes
 

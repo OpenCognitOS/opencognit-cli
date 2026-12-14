@@ -52,4 +52,24 @@ export class Memory {
     if (!fs.existsSync(this.file)) fs.writeFileSync(this.file, '# Project memory\n\n')
     fs.appendFileSync(this.file, `- ${now.toISOString().slice(0, 10)} ${text}\n`)
   }
+
+  // Remove note number n (1-based, as /memory lists them); returns the removed text
+  remove(n: number): string | null {
+    let lines: string[]
+    try {
+      lines = fs.readFileSync(this.file, 'utf8').split('\n')
+    } catch {
+      return null
+    }
+    let k = 0
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^- (\d{4}-\d{2}-\d{2}) (.+)$/.exec(lines[i].trim())
+      if (m && ++k === n) {
+        lines.splice(i, 1)
+        fs.writeFileSync(this.file, lines.join('\n'))
+        return m[2]
+      }
+    }
+    return null
+  }
 }

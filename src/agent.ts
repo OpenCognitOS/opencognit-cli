@@ -56,6 +56,8 @@ export class Agent {
   mode: Mode = 'ask'
   allowBash = false
   private controller: AbortController | null = null
+  // file contents before the agent changed them, one frame per prompt (for /undo)
+  private checkpoints: Map<string, string | null>[] = []
   private rules: CompiledRule[]
 
   constructor(
@@ -105,6 +107,7 @@ export class Agent {
   async run(prompt: string, hooks: AgentHooks): Promise<void> {
     this.controller = new AbortController()
     const signal = this.controller.signal
+    this.checkpoints.push(new Map())
     this.messages.push({ role: 'user', content: prompt })
     try {
       for (let step = 0; step < 80; step++) {
@@ -181,6 +184,7 @@ export class Agent {
       if (answer === 'always') this.mode = 'edits'
     }
 
+    if (tool.kind === 'edit') this.checkpoint(String(call.input.path ?? ''))
     hooks.onEvent({ type: 'tool', id: call.id, verb, target })
     let outcome: ToolOutcome
     try {
@@ -190,6 +194,67 @@ export class Agent {
     }
     hooks.onEvent({ type: 'tool-done', id: call.id, outcome })
     return result(outcome.content, outcome.isError)
+  }
+
+  private checkpoint(file: string): void {
+    const frame = this.checkpoints.at(-1)
+    const full = path.resolve(this.cwd, file)
+    if (!frame || frame.has(full)) return
+    try {
+      frame.set(full, fs.readFileSync(full, 'utf8'))
+    } catch {
+      frame.set(full, null)
+    }
+  }
+
+  // Put back every file the agent changed in its last prompt that changed files
+  undo(): { restored: string[]; removed: string[] } | null {
+    while (this.checkpoints.length && !this.checkpoints.at(-1)!.size) this.checkpoints.pop()
+    const frame = this.checkpoints.pop()
+    if (!frame) return null
+    const restored: string[] = []
+    const removed: string[] = []
+    for (const [file, before] of frame) {
+      if (before === null) {
+        fs.rmSync(file, { force: true })
+        removed.push(rel(this.cwd, file))
+      } else {
+        fs.writeFileSync(file, before)
+        restored.push(rel(this.cwd, file))
+      }
+    }
+    this.messages.push({ role: 'user', content: `(The user undid your last changes: ${[...restored, ...removed].join(', ')} are back to how they were before.)` })
+    this.messages.push({ role: 'assistant', text: 'Understood, those changes are undone.', toolCalls: [] })
+    return { restored, removed }
+  }
+
+  get canUndo(): boolean {
+    return this.checkpoints.some((f) => f.size > 0)
+  }
+
+  // Replace the conversation with a summary when the context gets full
+  async compact(): Promise<string> {
+    const turn = await this.provider.send({
+      system: this.systemPrompt(),
+      messages: [
+        ...this.messages,
+        {
+          role: 'user',
+          content:
+            'Summarize our conversation so the work can continue from the summary alone: the goal, decisions made, files changed and why, commands that matter, and what is still open. Be concise. Do not call any tools.',
+        },
+      ],
+      tools: TOOLS.map((t) => t.spec),
+      onText: () => {},
+    })
+    const summary = turn.text.trim()
+    if (!summary) throw new Error('The model returned no summary.')
+    this.messages = [
+      { role: 'user', content: `Summary of our conversation so far:\n\n${summary}` },
+      { role: 'assistant', text: 'Got it. I will continue from this summary.', toolCalls: [] },
+    ]
+    this.context = 0
+    return summary
   }
 
   private refused(call: ToolCall, hooks: AgentHooks, verb: string, target: string): ToolResult {

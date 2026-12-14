@@ -123,4 +123,27 @@ describe('agent', () => {
     expect(new Memory(dir).notes().map((n) => n.text)).toEqual(['tests run with vitest'])
     expect(r.agent.systemPrompt()).toContain('tests run with vitest')
   })
+  it('/undo puts back changed and removes created files', async () => {
+    const write = { id: '', name: 'write_file', input: { path: 'new.ts', content: 'x' } }
+    const r = run(scripted([{ toolCalls: [edit, write] }, { text: 'ok' }]), [])
+    r.agent.mode = 'auto'
+    await r.done
+    expect(fs.existsSync(path.join(dir, 'new.ts'))).toBe(true)
+    const u = r.agent.undo()
+    expect(u?.restored).toEqual(['app.ts'])
+    expect(u?.removed).toEqual(['new.ts'])
+    expect(fs.readFileSync(path.join(dir, 'app.ts'), 'utf8')).toBe('const a = 1\nconst b = 2\n')
+    expect(fs.existsSync(path.join(dir, 'new.ts'))).toBe(false)
+    expect(r.agent.undo()).toBeNull()
+  })
+
+  it('/compact replaces the conversation with the summary', async () => {
+    const p = scripted([{ text: 'hello' }, { text: 'We added a field. Open: tests.' }])
+    const r = run(p, [])
+    await r.done
+    const summary = await r.agent.compact()
+    expect(summary).toContain('We added a field')
+    expect(r.agent.messages).toHaveLength(2)
+    expect(r.agent.messages[0].role === 'user' && r.agent.messages[0].content).toContain('We added a field')
+  })
 })

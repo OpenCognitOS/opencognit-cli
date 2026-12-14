@@ -1,9 +1,15 @@
+import { execFile } from 'node:child_process'
 import { Box, Static, Text, useApp, useInput, useWindowSize } from 'ink'
 import { useEffect, useRef, useState } from 'react'
-import { Agent, MODE_LABEL, MODES, type AgentEvent, type Answer, type ApprovalRequest } from '../agent.js'
+import { Agent, errorText, MODE_LABEL, MODES, type AgentEvent, type Answer, type ApprovalRequest, type Mode } from '../agent.js'
+import { COMMANDS } from '../commands.js'
+import { Sessions, type History } from '../sessions.js'
 import type { DiffLine } from '../tools.js'
 import { Approval } from './Approval.js'
-import { Diff, Note, TitledBox } from './parts.js'
+import { Markdown } from './markdown.js'
+import { Diff, Note } from './parts.js'
+import { Pick, type PickItem } from './Pick.js'
+import { Prompt } from './Prompt.js'
 import { Setup } from './Setup.js'
 import { StartBox, type StartInfo } from './StartBox.js'
 import { C } from './theme.js'
@@ -23,34 +29,40 @@ let nextId = 0
 const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 
-export const HELP = [
-  ['/init', 'look around and save what matters about this project'],
-  ['/memory', 'what it remembers here'],
-  ['/rules', 'guardrails and what you allowed'],
-  ['/model', 'current model and how to change it'],
-  ['/clear', 'start a fresh conversation'],
-  ['/exit', 'quit (or Ctrl+C twice)'],
+const KEYS = [
   ['⇧Tab', 'change how much it may do without asking'],
-  ['Esc', 'interrupt the agent'],
+  ['Esc', 'interrupt the agent, close a menu'],
+  ['↑ ↓', 'earlier prompts'],
+  ['\\ Enter', 'new line in the prompt'],
+  ['Ctrl+C', 'interrupt, twice to quit'],
 ]
+
+const REVIEW_PROMPT =
+  'Review the uncommitted changes in this repository (git diff and new files). Look for bugs, missing edge cases, leftover debug code and anything that would break the build. List concrete findings with file and line, most important first. Do not change any files.'
+const COMMIT_PROMPT =
+  'Look at git status and the diff. Write a short commit message in the style of this repository’s recent commits (git log -5), stage only the files that belong to this change, and commit.'
 
 const INIT_PROMPT =
   'Look around this project: the README, the build and test setup, the folder layout, conventions. Then save the most useful lasting facts with remember (at most 10 short notes) and give me a two-line summary.'
 
 export function App({
   initialAgent,
-  info,
+  info: info_,
   firstPrompt,
   connect,
+  sessions,
+  history,
 }: {
   initialAgent: Agent | null
   info: StartInfo
   firstPrompt?: string
   connect: (spec: string, previous: Agent | null) => Agent | { error: string }
+  sessions: Sessions
+  history: History
 }) {
   const [agent, setAgent] = useState<Agent | null>(initialAgent)
-  const [setup, setSetup] = useState(!initialAgent && !info.error?.startsWith('Unknown'))
-  const [model, setModel] = useState({ name: info.model, provider: info.provider })
+  const [setup, setSetup] = useState(!initialAgent)
+  const [model, setModel] = useState({ name: info_.model, provider: info_.provider })
   const { exit } = useApp()
   const { columns } = useWindowSize()
   const width = Math.max(40, Math.min(columns - 2, 100))
@@ -58,13 +70,15 @@ export function App({
   const [live, setLive] = useState('')
   const [running, setRunning] = useState<{ verb: string; target: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [input, setInput] = useState('')
+  const [overlay, setOverlay] = useState<{ title: string; items: PickItem[]; empty: string; onPick: (id: string) => void } | null>(null)
+  const session = useRef({ id: Sessions.newId(), started: new Date().toISOString(), title: '' })
   const [approval, setApproval] = useState<{ req: ApprovalRequest; resolve: (a: Answer) => void } | null>(null)
   const [mode, setMode] = useState(agent?.mode ?? 'ask')
   const [tick, setTick] = useState(0)
   const [ctrlC, setCtrlC] = useState(false)
   const liveRef = useRef('')
   const started = useRef(0)
+  const failed = useRef(false)
 
   const push = (item: NewItem): void => setItems((list) => [...list, { ...item, id: nextId++ } as Item])
 
@@ -90,17 +104,31 @@ export function App({
         return null
       })
     } else if (e.type === 'blocked') push({ kind: 'blocked', verb: e.verb, target: e.target, reason: e.reason, detail: e.detail })
-    else push({ kind: 'notice', tone: e.tone, text: e.text })
+    else {
+      if (e.tone === 'error') failed.current = true
+      push({ kind: 'notice', tone: e.tone, text: e.text })
+    }
   }
 
-  const send = async (prompt: string): Promise<void> => {
+  const save = (a: Agent): void => {
+    if (!a.messages.length) return
+    try {
+      sessions.save({ ...session.current, updated: new Date().toISOString(), model: a.provider.model, messages: a.messages })
+    } catch {
+      // saving is best effort
+    }
+  }
+
+  const send = async (prompt: string, shown = prompt): Promise<void> => {
     if (!agent) {
       setSetup(true)
       return
     }
-    push({ kind: 'user', text: prompt })
+    if (!session.current.title) session.current.title = shown.slice(0, 80)
+    push({ kind: 'user', text: shown })
     setBusy(true)
     started.current = Date.now()
+    failed.current = false
     const before = agent.usage.input + agent.usage.output
     await agent.run(prompt, {
       onEvent,
@@ -108,48 +136,128 @@ export function App({
     })
     setBusy(false)
     setMode(agent.mode)
-    push({ kind: 'done', seconds: (Date.now() - started.current) / 1000, tokens: agent.usage.input + agent.usage.output - before })
+    save(agent)
+    if (!failed.current) push({ kind: 'done', seconds: (Date.now() - started.current) / 1000, tokens: agent.usage.input + agent.usage.output - before })
   }
 
-  const command = (line: string): boolean => {
-    const [name] = line.split(/\s+/)
+  const git = (args: string[]): Promise<string> =>
+    new Promise((resolve) => execFile('git', args, { cwd: agent?.cwd ?? process.cwd(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }, (err, out) => resolve(err ? '' : out)))
+
+  const command = async (line: string): Promise<void> => {
+    const [name, ...rest] = line.split(/\s+/)
+    const arg = rest.join(' ').trim()
+    const info = (text: string): void => push({ kind: 'notice', tone: 'info', text })
     switch (name) {
       case '/exit':
       case '/quit':
-        exit()
-        return true
+        return exit()
       case '/help':
-        push({ kind: 'notice', tone: 'info', text: HELP.map(([k, v]) => `${k.padEnd(9)} ${v}`).join('\n') })
-        return true
+        return info(
+          [...COMMANDS.map((c) => `${(c.name + (c.args ? ' ' + c.args : '')).padEnd(22)} ${c.description}`), '', ...KEYS.map(([k, v]) => `${k.padEnd(22)} ${v}`)].join('\n'),
+        )
       case '/clear':
         if (agent) agent.messages = []
-        push({ kind: 'notice', tone: 'info', text: 'Fresh conversation. Memory stays.' })
-        return true
+        session.current = { id: Sessions.newId(), started: new Date().toISOString(), title: '' }
+        return info('Fresh conversation. Memory stays.')
+      case '/model':
+        return setSetup(true)
+      case '/mode': {
+        if (!agent) return setSetup(true)
+        const next = (MODES as string[]).includes(arg) ? (arg as Mode) : MODES[(MODES.indexOf(agent.mode) + 1) % MODES.length]
+        agent.mode = next
+        setMode(next)
+        return info(`Now: ${MODE_LABEL[next]}. Guardrail matches always ask.`)
+      }
       case '/memory': {
         const list = agent?.memory.notes() ?? []
-        push({ kind: 'notice', tone: 'info', text: list.length ? list.map((n) => `${n.date}  ${n.text}`).join('\n') + `\n\n${agent?.memory.file}` : 'Nothing saved for this project yet. Try /init.' })
-        return true
+        return info(list.length ? list.map((n, i) => `${String(i + 1).padStart(3)}  ${n.date}  ${n.text}`).join('\n') + '\n\nRemove one with /forget <number>.' : 'Nothing saved for this project yet. Try /init.')
+      }
+      case '/forget': {
+        const n = Number(arg)
+        const gone = agent && Number.isInteger(n) && n > 0 ? agent.memory.remove(n) : null
+        return gone ? info(`Forgot: ${gone}`) : push({ kind: 'notice', tone: 'warn', text: 'Give the number from /memory, e.g. /forget 3' })
       }
       case '/rules':
-        push({
-          kind: 'notice',
-          tone: 'info',
-          text: `${info.rules} guardrail rules check every shell command, unpacked (bash -c, eval, $(…), chains).\nCommits are scanned for secrets first.\n${agent?.allowedRules.length ? `Allowed for good in this project: ${agent.allowedRules.join(', ')}` : 'Nothing allowed for good in this project.'}`,
-        })
-        return true
-      case '/model':
-        setSetup(true)
-        return true
+        return info(
+          `${info_.rules} guardrail rules check every shell command, unpacked first (bash -c, eval, $(…), chains).\nCommits are scanned for secrets before they run.\n${agent?.allowedRules.length ? `Allowed for good in this project: ${agent.allowedRules.join(', ')}` : 'Nothing allowed for good in this project.'}`,
+        )
+      case '/cost': {
+        if (!agent) return setSetup(true)
+        const u = agent.usage
+        return info(`This session: ${tokens(u.input)} input · ${tokens(u.output)} output tokens\nLast request: ${tokens(agent.context)} tokens of context\nModel: ${agent.provider.model} via ${agent.provider.label}`)
+      }
+      case '/undo': {
+        if (!agent) return setSetup(true)
+        const r = agent.undo()
+        if (!r) return info('Nothing to undo: the agent has not changed any files yet.')
+        save(agent)
+        return info(`Undone. ${[...r.restored.map((f) => `restored ${f}`), ...r.removed.map((f) => `removed ${f}`)].join(' · ')}`)
+      }
+      case '/diff': {
+        const stat = (await git(['diff', 'HEAD', '--stat', '--color=never'])).trim()
+        const fresh = (await git(['ls-files', '--others', '--exclude-standard'])).trim()
+        if (!stat && !fresh) return info('No changes in the working tree.')
+        return info([stat, fresh ? `new files:\n${fresh.split('\n').map((f) => `  ${f}`).join('\n')}` : ''].filter(Boolean).join('\n\n'))
+      }
+      case '/review':
+        if (!agent) return setSetup(true)
+        return send(REVIEW_PROMPT, '/review')
+      case '/commit':
+        if (!agent) return setSetup(true)
+        return send(COMMIT_PROMPT + (arg ? ` Use this as the message: ${arg}` : ''), line)
       case '/init':
-        void send(INIT_PROMPT)
-        return true
-      default:
-        if (name.startsWith('/')) {
-          push({ kind: 'notice', tone: 'warn', text: `Unknown command ${name}. /help lists them.` })
-          return true
+        if (!agent) return setSetup(true)
+        return send(INIT_PROMPT, '/init')
+      case '/compact': {
+        if (!agent) return setSetup(true)
+        if (agent.messages.length < 2) return info('Nothing to compact yet.')
+        setBusy(true)
+        try {
+          const summary = await agent.compact()
+          save(agent)
+          info(`Conversation compacted. It continues from this summary:\n\n${summary.split('\n').slice(0, 12).join('\n')}${summary.split('\n').length > 12 ? '\n…' : ''}`)
+        } catch (err) {
+          push({ kind: 'notice', tone: 'error', text: errorText(err) })
+        } finally {
+          setBusy(false)
         }
-        return false
+        return
+      }
+      case '/resume': {
+        const list = sessions.list().filter((x) => x.id !== session.current.id)
+        const ago = (iso: string): string => {
+          const m = Math.round((Date.now() - Date.parse(iso)) / 60000)
+          return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`
+        }
+        return setOverlay({
+          title: 'Resume a conversation',
+          empty: 'No earlier conversations in this project.',
+          items: list.map((x) => ({ id: x.id, label: x.title || '(untitled)', detail: `${ago(x.updated)} · ${x.turns} prompts · ${x.model}` })),
+          onPick: (id) => {
+            setOverlay(null)
+            const s = sessions.load(id)
+            if (!s || !agent) return
+            agent.messages = s.messages
+            session.current = { id: s.id, started: s.started, title: s.title }
+            const lastText = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.text.trim())
+            info(`Resumed “${s.title}” (${s.messages.filter((m) => m.role === 'user').length} prompts).`)
+            if (lastText && lastText.role === 'assistant') push({ kind: 'text', text: lastText.text.trim() })
+          },
+        })
+      }
+      default:
+        return push({ kind: 'notice', tone: 'warn', text: `Unknown command ${name}. Type / to see them all.` })
     }
+  }
+
+  const submit = (line: string): void => {
+    history.add(line)
+    if (line.startsWith('/')) {
+      // commands that hand a task to the agent show themselves when the task starts
+      if (!['/review', '/commit', '/init'].includes(line.split(/\s+/)[0])) push({ kind: 'user', text: line })
+      void command(line)
+    }
+    else void send(line)
   }
 
   useEffect(() => {
@@ -166,8 +274,8 @@ export function App({
     push({ kind: 'notice', tone: 'info', text: `Using ${next.provider.model} via ${next.provider.label}. Change it any time with /model.` })
   }
 
+  // Keys that work everywhere; the prompt, setup and pickers handle their own
   useInput((ch, key) => {
-    if (setup && !(key.ctrl && ch === 'c')) return
     if (key.ctrl && ch === 'c') {
       if (busy && agent) return agent.interrupt()
       if (ctrlC) return exit()
@@ -175,6 +283,7 @@ export function App({
       setTimeout(() => setCtrlC(false), 1500)
       return
     }
+    if (setup || overlay) return
     if (approval) {
       const answer = ch === 'y' ? 'once' : ch === 'a' ? 'always' : ch === 'n' || key.escape ? 'no' : null
       if (answer) {
@@ -183,39 +292,28 @@ export function App({
       }
       return
     }
-    if (key.escape) {
-      if (busy) agent?.interrupt()
-      return
-    }
+    if (key.escape && busy) return agent?.interrupt()
     if (key.tab && key.shift && agent) {
       agent.mode = MODES[(MODES.indexOf(agent.mode) + 1) % MODES.length]
       setMode(agent.mode)
-      return
     }
-    if (busy) return
-    if (key.return) {
-      const line = input.trim()
-      setInput('')
-      if (line && !command(line)) void send(line)
-      return
-    }
-    if (key.backspace || key.delete) return setInput((s) => s.slice(0, -1))
-    if (ch && !key.ctrl && !key.meta) setInput((s) => s + ch.replace(/\r?\n/g, ' '))
   })
+
+  const inputActive = !busy && !approval && !setup && !overlay
 
   return (
     <Box flexDirection="column">
       <Static items={items}>
         {(item) => (
           <Box key={item.id} paddingX={1} flexDirection="column">
-            <ItemView item={item} info={info} width={width} />
+            <ItemView item={item} info={info_} width={width} />
           </Box>
         )}
       </Static>
       <Box paddingX={1} flexDirection="column">
         {live ? (
           <Box marginTop={1} width={width}>
-            <Text color={C.text}>{live}</Text>
+            <Markdown text={live} />
           </Box>
         ) : null}
         {running ? (
@@ -241,15 +339,13 @@ export function App({
             <Setup width={width} onDone={onSetup} onCancel={agent ? () => setSetup(false) : undefined} />
           </Box>
         ) : null}
+        {overlay ? (
+          <Box marginTop={1}>
+            <Pick title={overlay.title} items={overlay.items} empty={overlay.empty} width={width} onPick={overlay.onPick} onCancel={() => setOverlay(null)} />
+          </Box>
+        ) : null}
         <Box marginTop={1}>
-          <TitledBox color={approval || setup ? C.faint : C.gold} width={width}>
-            <Text>
-              <Text color={C.goldBright}>{'› '}</Text>
-              <Text color={C.strong}>{input}</Text>
-              {!busy && !approval && !setup ? <Text color={C.gold}>▌</Text> : null}
-              {!input && !busy && !setup ? <Text color={C.faint}>{' Ask for a change, or /help'}</Text> : null}
-            </Text>
-          </TitledBox>
+          <Prompt width={width} active={inputActive} dim={!inputActive} history={history.entries} placeholder="Ask for a change, or type / for commands" onSubmit={submit} />
         </Box>
         <Box width={width} justifyContent="space-between" paddingX={1}>
           <Text>
@@ -271,10 +367,10 @@ function ItemView({ item, info, width }: { item: Item; info: StartInfo; width: n
           <StartBox info={info} width={width} />
           <Box marginTop={1} paddingLeft={1}>
             {[
+              ['/', ' commands    '],
               ['/init', ' learn this project    '],
-              ['/memory', ' what it knows    '],
-              ['/rules', ' guardrails    '],
-              ['/help', ' all commands'],
+              ['/resume', ' earlier conversation    '],
+              ['⇧Tab', ' approval mode'],
             ].map(([k, v]) => (
               <Text key={k}>
                 <Text color={C.gold}>{k}</Text>
@@ -296,7 +392,7 @@ function ItemView({ item, info, width }: { item: Item; info: StartInfo; width: n
     case 'text':
       return (
         <Box marginTop={1} width={width}>
-          <Text color={C.text}>{item.text}</Text>
+          <Markdown text={item.text} />
         </Box>
       )
     case 'tool':

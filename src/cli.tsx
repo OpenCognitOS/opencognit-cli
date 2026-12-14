@@ -7,6 +7,7 @@ import { loadConfig, resolveModel, saveConfig } from './config.js'
 import { DEFAULT_GUARDRAILS } from './guard/guardrails.js'
 import { gitBranch, Memory, projectRoot } from './memory.js'
 import { createProvider } from './providers/index.js'
+import { History, Sessions } from './sessions.js'
 import { App } from './ui/App.js'
 import type { StartInfo } from './ui/StartBox.js'
 
@@ -116,7 +117,7 @@ async function main(): Promise<void> {
     }
     return fresh
   }
-  const app = render(<App initialAgent={agent} info={info} connect={connect} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
+  const app = render(<App initialAgent={agent} info={info} connect={connect} sessions={new Sessions(root)} history={new History()} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
   await app.waitUntilExit()
 }
 
