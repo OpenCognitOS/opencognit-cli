@@ -12,7 +12,7 @@ import { PROTECTED_RULE_LIST, PROTECTED_RULES_EN } from './guard/protected-rules
 import { isSecretPath, secretCommand } from './guard/secret-guard.js'
 import { secretKindLabel, type SecretFinding } from './guard/secret-scan.js'
 import { gitBranch, type Memory } from './memory.js'
-import type { Message, Provider, ToolCall, ToolResult, Usage } from './providers/types.js'
+import type { Message, Provider, ToolCall, ToolResult, Turn, Usage } from './providers/types.js'
 import { editDiff, rel, toolByName, TOOLS, type DiffLine, type Tool, type ToolOutcome } from './tools.js'
 import type { McpHub } from './mcp.js'
 import { findSkills, loadSkill, type Skill } from './skills.js'
@@ -176,13 +176,7 @@ export class Agent {
     this.messages.push({ role: 'user', content: prompt })
     try {
       for (let step = 0; step < 80; step++) {
-        const turn = await this.provider.send({
-          system: this.systemPrompt(),
-          messages: this.messages,
-          tools: this.toolSpecs(this.skills()),
-          signal,
-          onText: (delta) => hooks.onEvent({ type: 'text', delta }),
-        })
+        const turn = await this.sendWithRetry(signal, hooks)
         hooks.onEvent({ type: 'text-end' })
         this.messages.push({ role: 'assistant', text: turn.text, toolCalls: turn.toolCalls, raw: turn.raw })
         this.usage.input += turn.usage.input
@@ -292,6 +286,38 @@ export class Agent {
     }
     hooks.onEvent({ type: 'tool-done', id: call.id, outcome })
     return result(outcome.content, outcome.isError)
+  }
+
+  // Real providers drop connections, hit per-minute limits or return a tool call they cannot parse.
+  // Those are worth a second try (twice at most) before the task fails.
+  private async sendWithRetry(signal: AbortSignal, hooks: AgentHooks): Promise<Turn> {
+    for (let attempt = 0; ; attempt++) {
+      let streamed = false
+      try {
+        return await this.provider.send({
+          system: this.systemPrompt(),
+          messages: this.messages,
+          tools: this.toolSpecs(this.skills()),
+          signal,
+          onText: (delta) => {
+            streamed = true
+            hooks.onEvent({ type: 'text', delta })
+          },
+        })
+      } catch (err) {
+        const kind = retryKind(err)
+        if (signal.aborted || !kind || attempt >= 2) throw err
+        if (streamed) hooks.onEvent({ type: 'text-end' })
+        const wait = kind === 'rate' ? 10_000 * (attempt + 1) : 2_000 * (attempt + 1)
+        hooks.onEvent({
+          type: 'notice',
+          tone: 'info',
+          text: kind === 'rate' ? `Rate limit, trying again in ${wait / 1000} s …` : kind === 'parse' ? 'The model sent a tool call that could not be read, asking again …' : 'Connection dropped, trying again …',
+        })
+        await new Promise((r) => setTimeout(r, wait))
+        if (signal.aborted) throw err
+      }
+    }
   }
 
   private useSkill(call: ToolCall, hooks: AgentHooks): ToolResult {
@@ -458,6 +484,16 @@ export function projectInstructions(root: string): string[] {
     }
   }
   return out
+}
+
+// Which provider errors are worth retrying
+export function retryKind(err: unknown): 'rate' | 'net' | 'parse' | null {
+  const status = (err as { status?: number }).status
+  const message = err instanceof Error ? err.message : String(err)
+  if (status === 429) return 'rate'
+  if (status === 400 && /could not be parsed|tool_use_failed|failed_generation|invalid tool call/i.test(message)) return 'parse'
+  if ((status !== undefined && status >= 500) || /connection error|ECONNRESET|socket hang up|terminated|fetch failed|ETIMEDOUT|network/i.test(message)) return 'net'
+  return null
 }
 
 export function errorText(err: unknown): string {

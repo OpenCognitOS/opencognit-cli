@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { Agent, type AgentEvent, type Answer, type ApprovalRequest } from './agent'
+import { Agent, retryKind, type AgentEvent, type Answer, type ApprovalRequest } from './agent'
 import { Memory } from './memory'
 import { SettingsStore } from './settings'
 import type { Provider, Turn } from './providers/types'
@@ -217,5 +217,23 @@ describe('agent', () => {
     delete process.env.MY_SERVICE_TOKEN
     const done = r.events.find((e) => e.type === 'tool-done')
     expect(done && done.type === 'tool-done' && done.outcome.content).toContain('[]')
+  })
+  it('tries again after a dropped connection, but not after a refused key', async () => {
+    let calls = 0
+    const flaky: Provider = {
+      label: 't',
+      model: 't',
+      async send() {
+        calls++
+        if (calls === 1) throw Object.assign(new Error('Connection error.'), {})
+        return { text: 'second try worked', toolCalls: [], usage: { input: 1, output: 1 }, stop: 'end' }
+      },
+    }
+    const r = run(flaky, [])
+    await r.done
+    expect(calls).toBe(2)
+    expect(r.events.some((e) => e.type === 'notice' && e.text.includes('trying again'))).toBe(true)
+    expect(retryKind(Object.assign(new Error('bad key'), { status: 401 }))).toBeNull()
+    expect(retryKind(Object.assign(new Error('Parsing failed. The model generated output that could not be parsed'), { status: 400 }))).toBe('parse')
   })
 })
