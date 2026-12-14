@@ -63,6 +63,8 @@ export class Agent {
   // file contents before the agent changed them, one frame per prompt (for /undo)
   private checkpoints: Map<string, string | null>[] = []
   private rules: CompiledRule[]
+  // extra instructions from the app or --append-system-prompt-file
+  extraInstructions = ''
 
   constructor(
     readonly provider: Provider,
@@ -104,7 +106,9 @@ export class Agent {
       '- Never put secrets into files that get committed.',
       '- When you learn a lasting fact about this project (a convention, a decision, where something lives), save it with remember. Keep notes short.',
       '- Answer briefly and plainly. Say what you changed and what is left, without filler.',
+      ...projectInstructions(this.root),
       ...(notes.length ? ['', 'What you remember about this project:', ...notes.slice(-200).map((n) => `- ${n.text}`)] : []),
+      ...(this.extraInstructions.trim() ? ['', this.extraInstructions.trim()] : []),
     ].join('\n')
   }
 
@@ -299,6 +303,21 @@ export class Agent {
     this.config.allowedRules = allowed
     saveConfig(this.config)
   }
+}
+
+// The project's own instructions for agents (AGENTS.md, CLAUDE.md), like other CLIs read them
+const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md']
+export function projectInstructions(root: string): string[] {
+  const out: string[] = []
+  for (const name of INSTRUCTION_FILES) {
+    try {
+      const text = fs.readFileSync(path.join(root, name), 'utf8').trim()
+      if (text) out.push('', `Project instructions from ${name}:`, text.length > 20_000 ? text.slice(0, 20_000) + '\n…' : text)
+    } catch {
+      // not there
+    }
+  }
+  return out
 }
 
 export function errorText(err: unknown): string {

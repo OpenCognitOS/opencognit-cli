@@ -94,9 +94,11 @@ export function runAcp(opts: AcpOptions): Promise<void> {
     if (!o.meta.title) o.meta.title = text.slice(0, 80)
     const announced = new Set<string>()
     const inputs = new Map<string, { tool: string; input: Json }>()
+    const titles = new Map<string, string>()
     const announce = (id: string, tool: string, input: Json, title: string, status: string): void => {
       announced.add(id)
       inputs.set(id, { tool, input })
+      titles.set(id, title)
       const path = typeof input.path === 'string' ? input.path : undefined
       notify(sessionId, {
         sessionUpdate: 'tool_call',
@@ -115,7 +117,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
           return notify(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: e.delta } })
         case 'tool':
           inputs.set(e.id, { tool: e.tool, input: e.input })
-          if (announced.has(e.id)) return notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: e.id, status: 'in_progress' })
+          if (announced.has(e.id)) return notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: e.id, title: titles.get(e.id), rawInput: inputs.get(e.id)?.input, status: 'in_progress' })
           return announce(e.id, e.tool, e.input, `${e.verb} ${e.target}`, 'in_progress')
         case 'tool-done': {
           const call = inputs.get(e.id)
@@ -123,6 +125,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
           return notify(sessionId, {
             sessionUpdate: 'tool_call_update',
             toolCallId: e.id,
+            title: titles.get(e.id), rawInput: inputs.get(e.id)?.input,
             status: e.outcome.isError ? 'failed' : 'completed',
             rawOutput: e.outcome.content,
             content: diff ?? [{ type: 'content', content: { type: 'text', text: e.outcome.content } }],
@@ -133,6 +136,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
           return notify(sessionId, {
             sessionUpdate: 'tool_call_update',
             toolCallId: e.id,
+            title: titles.get(e.id), rawInput: inputs.get(e.id)?.input,
             status: 'failed',
             rawOutput: [e.reason, ...(e.detail ?? [])].join('\n'),
             content: [{ type: 'content', content: { type: 'text', text: [e.reason, ...(e.detail ?? [])].join('\n') } }],
@@ -149,7 +153,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
       const title = req.kind === 'guard' && req.rule ? `${req.verb} ${req.target} (guardrail: ${req.rule.name})` : `${req.verb} ${req.target}`
       announce(req.id, req.tool, req.input, title, 'pending')
       const diff = diffContent(req.tool, req.input)
-      if (diff) notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: req.id, content: diff })
+      if (diff) notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: req.id, title, rawInput: req.input, content: diff })
       const result = (await request('session/request_permission', {
         sessionId,
         toolCall: { toolCallId: req.id, title, kind: TOOL_KIND[req.tool] ?? 'other', status: 'pending', rawInput: req.input, ...(diff ? { content: diff } : {}) },

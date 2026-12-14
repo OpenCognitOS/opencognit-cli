@@ -52,6 +52,7 @@ export function App({
   connect,
   sessions,
   history,
+  session: given,
 }: {
   initialAgent: Agent | null
   info: StartInfo
@@ -59,6 +60,7 @@ export function App({
   connect: (spec: string, previous: Agent | null) => Agent | { error: string }
   sessions: Sessions
   history: History
+  session?: { id: string; started?: string; title?: string; turns: number }
 }) {
   const [agent, setAgent] = useState<Agent | null>(initialAgent)
   const [setup, setSetup] = useState(!initialAgent)
@@ -71,7 +73,7 @@ export function App({
   const [running, setRunning] = useState<{ verb: string; target: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [overlay, setOverlay] = useState<{ title: string; items: PickItem[]; empty: string; onPick: (id: string) => void } | null>(null)
-  const session = useRef({ id: Sessions.newId(), started: new Date().toISOString(), title: '' })
+  const session = useRef({ id: given?.id ?? Sessions.newId(), started: given?.started ?? new Date().toISOString(), title: given?.title ?? '' })
   const [approval, setApproval] = useState<{ req: ApprovalRequest; resolve: (a: Answer) => void } | null>(null)
   const [mode, setMode] = useState(agent?.mode ?? 'ask')
   const [tick, setTick] = useState(0)
@@ -261,6 +263,7 @@ export function App({
   }
 
   useEffect(() => {
+    if (given?.turns) push({ kind: 'notice', tone: 'info', text: `Continuing “${given.title}” (${given.turns} prompts).` })
     if (firstPrompt) void send(firstPrompt)
   }, [])
 

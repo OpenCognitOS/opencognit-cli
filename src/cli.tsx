@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { render } from 'ink'
@@ -30,12 +31,28 @@ Options
   -m, --model <provider/model>   model to use
   -p, --print                    one task, no interface (edits and commands are refused unless --yes)
       --acp                      speak the Agent Client Protocol on stdio (for apps and editors)
+  -r, --resume <id>              continue a saved conversation
+      --session-id <id>          use this id for the conversation (apps that track sessions)
+      --append-system-prompt-file <file>  extra instructions for the agent
   -y, --yes                      with --print: allow edits and commands (guardrails still apply)
   -v, --version                  version
   -h, --help                     this help`
 
-function parse(argv: string[]): { model?: string; print: boolean; yes: boolean; prompt: string; help: boolean; version: boolean; acp: boolean } {
-  const out = { model: undefined as string | undefined, print: false, yes: false, prompt: '', help: false, version: false, acp: false }
+interface Args {
+  model?: string
+  print: boolean
+  yes: boolean
+  prompt: string
+  help: boolean
+  version: boolean
+  acp: boolean
+  sessionId?: string
+  resume?: string
+  appendFile?: string
+}
+
+function parse(argv: string[]): Args {
+  const out: Args = { print: false, yes: false, prompt: '', help: false, version: false, acp: false }
   const rest: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -46,6 +63,9 @@ function parse(argv: string[]): { model?: string; print: boolean; yes: boolean; 
     else if (a === '-h' || a === '--help') out.help = true
     else if (a === '-v' || a === '--version') out.version = true
     else if (a === '--acp' || a === 'acp') out.acp = true
+    else if (a === '--session-id') out.sessionId = argv[++i]
+    else if (a === '--resume' || a === '-r') out.resume = argv[++i]
+    else if (a === '--append-system-prompt-file') out.appendFile = argv[++i]
     else rest.push(a)
   }
   out.prompt = rest.join(' ').trim()
@@ -60,6 +80,14 @@ async function main(): Promise<void> {
   if (args.version) return void console.log(VERSION)
 
   const config = loadConfig()
+  let extra = ''
+  if (args.appendFile) {
+    try {
+      extra = fs.readFileSync(args.appendFile, 'utf8')
+    } catch {
+      console.error(`Could not read ${args.appendFile}`)
+    }
+  }
 
   // Driven by an app over the Agent Client Protocol (stdin/stdout carry JSON-RPC, nothing else)
   if (args.acp) {
@@ -73,7 +101,9 @@ async function main(): Promise<void> {
         if ('error' in choice && !process.env.OPENCOGNIT_MOCK)
           return { error: `${choice.error} Open \`opencognit\` in a terminal once to pick a provider and key.` }
         const r = projectRoot(dir)
-        return new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), dir, r, new Memory(r), config)
+        const a = new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), dir, r, new Memory(r), config)
+        a.extraInstructions = extra
+        return a
       },
     })
     return
@@ -84,6 +114,12 @@ async function main(): Promise<void> {
   const memory = new Memory(root)
   const choice = resolveModel(config, args.model)
   const agent = 'error' in choice && !process.env.OPENCOGNIT_MOCK ? null : new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), cwd, root, memory, config)
+  if (agent) agent.extraInstructions = extra
+  // the app starts each terminal with its own session id (--session-id) and resumes it (--resume)
+  const sessions = new Sessions(root)
+  const wanted = args.resume ?? args.sessionId
+  const resumed = wanted ? sessions.load(wanted) : null
+  if (agent && resumed) agent.messages = resumed.messages
 
   if (args.print) {
     if (!agent) {
@@ -132,6 +168,7 @@ async function main(): Promise<void> {
     config.model = spec
     saveConfig(config)
     const fresh = new Agent(createProvider(next), cwd, root, memory, config)
+    fresh.extraInstructions = extra
     if (previous) {
       fresh.messages = previous.messages
       fresh.mode = previous.mode
@@ -139,7 +176,7 @@ async function main(): Promise<void> {
     }
     return fresh
   }
-  const app = render(<App initialAgent={agent} info={info} connect={connect} sessions={new Sessions(root)} history={new History()} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
+  const app = render(<App initialAgent={agent} info={info} connect={connect} sessions={sessions} history={new History()} session={wanted ? { id: wanted, started: resumed?.started, title: resumed?.title, turns: resumed?.messages.filter((m) => m.role === 'user').length ?? 0 } : undefined} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
   await app.waitUntilExit()
 }
 
