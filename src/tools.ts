@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { withoutSecretEnv } from './guard/secret-guard.js'
 import type { ToolSpec } from './providers/types.js'
 
 export type ToolKind = 'read' | 'edit' | 'bash' | 'memory'
@@ -241,7 +242,7 @@ export const TOOLS: Tool[] = [
       const seconds = Math.min(600, Number(i.timeout) || 120)
       return new Promise((done) => {
         const win = process.platform === 'win32'
-        const child = spawn(win ? 'powershell.exe' : 'bash', win ? ['-NoProfile', '-Command', command] : ['-c', command], { cwd: ctx.cwd, env: process.env })
+        const child = spawn(win ? 'powershell.exe' : 'bash', win ? ['-NoProfile', '-Command', command] : ['-c', command], { cwd: ctx.cwd, env: withoutSecretEnv(process.env) })
         let out = ''
         const add = (b: Buffer): void => {
           out += b.toString()

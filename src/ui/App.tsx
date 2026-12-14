@@ -299,7 +299,7 @@ export function App({
       }
       case '/rules':
         return info(
-          `${info_.rules} guardrail rules check every shell command, unpacked first (bash -c, eval, $(…), chains).\nCommits are scanned for secrets before they run.\n${agent?.allowedRules.length ? `Allowed for good in this project: ${agent.allowedRules.join(', ')}` : 'Nothing allowed for good in this project.'}`,
+          `${agent?.ruleCount ?? info_.rules} guardrail rules check every shell command, unpacked first (bash -c, eval, $(…), chains).\nReading credentials, uploading files, and writing git hooks or shell startup files always ask, in every mode.\nCommits are scanned for secrets before they run. Switch single rules on or off in /config.\n${agent?.allowedRules.length ? `Allowed for good in this project: ${agent.allowedRules.join(', ')}` : 'Nothing allowed for good in this project.'}`,
         )
       case '/cost': {
         if (!agent) return setSetup(true)

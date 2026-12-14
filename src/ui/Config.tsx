@@ -2,11 +2,12 @@ import { Box, Text, useInput } from 'ink'
 import { useState } from 'react'
 import { MODE_LABEL, MODES, type Mode } from '../agent.js'
 import { DEFAULT_GUARDRAILS, localizeGuardrail } from '../guard/guardrails.js'
+import { PROTECTED_RULE_LIST } from '../guard/protected-rules.js'
 import type { Scope, Settings, SettingsStore } from '../settings.js'
 import { TitledBox } from './parts.js'
 import { C } from './theme.js'
 
-const RULES = DEFAULT_GUARDRAILS.map((r) => localizeGuardrail(r, 'en'))
+const RULES = [...DEFAULT_GUARDRAILS.map((r) => localizeGuardrail(r, 'en')), ...PROTECTED_RULE_LIST]
 const TIER_COLOR = { block: C.danger, approval: C.warningText, warn: C.muted } as const
 
 type View = 'main' | 'rules' | 'allow' | 'deny'

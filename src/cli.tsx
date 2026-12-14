@@ -190,7 +190,7 @@ async function main(): Promise<void> {
     branch: gitBranch(cwd),
     notes: notes.length,
     lastNote: notes.at(-1)?.text ?? null,
-    rules: DEFAULT_GUARDRAILS.length,
+    rules: agent?.ruleCount ?? DEFAULT_GUARDRAILS.length,
     mode: MODE_LABEL[agent?.mode ?? 'ask'],
     // The big welcome box only for a first start in a plain terminal. Inside OpenCognit the tile already
     // shows name and logo, so the header stays as small as other CLIs keep theirs.

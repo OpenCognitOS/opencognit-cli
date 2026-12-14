@@ -7,6 +7,9 @@ import { commitSecrets } from './guard/commit-secrets.js'
 import { expandCommand, withoutHeredocs } from './guard/command-expand.js'
 import { compileGuardrails, DEFAULT_GUARDRAILS, evaluateLine, localizeGuardrail, type CompiledRule, type GuardrailRule } from './guard/guardrails.js'
 import { judgeCommand } from './guard/judge.js'
+import { classifyPath, protectedCommand, type ProtectedKind } from './guard/protected-targets.js'
+import { PROTECTED_RULE_LIST, PROTECTED_RULES_EN } from './guard/protected-rules.js'
+import { isSecretPath, secretCommand } from './guard/secret-guard.js'
 import { secretKindLabel, type SecretFinding } from './guard/secret-scan.js'
 import { gitBranch, type Memory } from './memory.js'
 import type { Message, Provider, ToolCall, ToolResult, Usage } from './providers/types.js'
@@ -91,7 +94,18 @@ export class Agent {
   }
 
   get ruleCount(): number {
-    return this.rules.length
+    const s = this.settings.get()
+    return s.guardrails ? this.rules.length + PROTECTED_RULE_LIST.filter((r) => !s.disabledRules.includes(r.id)).length : 0
+  }
+
+  // Extra protections (credentials, git hooks, shell startup files …): the rule to ask with, or null when
+  // guardrails are off, the rule is switched off or allowed for good in this project
+  private protection(kind: ProtectedKind | null): GuardrailRule | null {
+    if (!kind) return null
+    const s = this.settings.get()
+    const rule = PROTECTED_RULES_EN[kind]
+    if (!s.guardrails || s.disabledRules.includes(rule.id) || this.allowedRules.includes(rule.id)) return null
+    return rule
   }
 
   skills(): Skill[] {
@@ -225,16 +239,19 @@ export class Agent {
         hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason, tool: call.name, input: call.input })
         return result(`${reason} Do not try to work around it; tell the user what you wanted to do.`, true)
       }
+      const hit = protectedCommand(command, this.cwd, os.homedir()) ?? secretCommand(command, this.cwd, os.homedir())
+      const extra = this.protection(hit?.kind ?? null)
       const findings = set.secretScan ? await commitSecrets(this.cwd, command) : []
       if (findings.length) {
         const detail = findings.slice(0, 6).map((f) => `${f.file}  ${secretKindLabel(f.kind, 'en')}${f.excerpt !== f.file ? `  ${f.excerpt}` : ''}`)
         hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'Secret scan stopped the commit.', detail, tool: call.name, input: call.input })
         return result(`Commit stopped by the secret scan. Found:\n${detail.join('\n')}\nRemove the secret from the commit (and add the file to .gitignore if it should never be committed), then commit again.`, true)
       }
-      if (verdict.approval) {
-        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'guard', verb, target, command, rule: verdict.approval.rule, unpacked })
+      const askRule = verdict.approval?.rule ?? extra
+      if (askRule) {
+        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'guard', verb, target, command, rule: askRule, unpacked })
         if (answer === 'no') return this.refused(call, hooks, verb, target)
-        if (answer === 'always') this.allowRule(verdict.approval.rule.id)
+        if (answer === 'always') this.allowRule(askRule.id)
       } else if (this.mode !== 'auto' && !parts.every((c) => set.allow.some((p) => commandMatches(p, c)))) {
         const allowPatterns = [...new Set(parts.filter((c) => !set.allow.some((p) => commandMatches(p, c))).map(patternFor))]
         const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'bash', verb, target, command, unpacked: unpacked.length > 1 ? unpacked : undefined, allowPatterns })
@@ -242,10 +259,27 @@ export class Agent {
         // "always": these commands run without asking from now on, in this project
         if (answer === 'always') for (const p of allowPatterns) this.settings.addTo('project', 'allow', p)
       }
-    } else if (tool.kind === 'edit' && this.mode === 'ask') {
-      const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'edit', verb, target, preview: this.preview(call) })
-      if (answer === 'no') return this.refused(call, hooks, verb, target)
-      if (answer === 'always') this.mode = 'edits'
+    } else if (tool.kind === 'edit') {
+      // git hooks, shell startup files, credential folders …: ask in every mode
+      const rule = this.protection(classifyPath(String(call.input.path ?? ''), this.cwd, os.homedir()))
+      if (rule) {
+        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'guard', verb, target, rule, preview: this.preview(call) })
+        if (answer === 'no') return this.refused(call, hooks, verb, target)
+        if (answer === 'always') this.allowRule(rule.id)
+      } else if (this.mode === 'ask') {
+        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'edit', verb, target, preview: this.preview(call) })
+        if (answer === 'no') return this.refused(call, hooks, verb, target)
+        if (answer === 'always') this.mode = 'edits'
+      }
+    } else if (tool.kind === 'read') {
+      // reading keys and logins (SSH, cloud, password stores, other CLIs' logins, .env outside the project)
+      const where = String(call.input.path ?? '')
+      const rule = where && isSecretPath(where, this.cwd, os.homedir()) ? this.protection('secret-read') : null
+      if (rule) {
+        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'guard', verb, target, rule })
+        if (answer === 'no') return this.refused(call, hooks, verb, target)
+        if (answer === 'always') this.allowRule(rule.id)
+      }
     }
 
     if (tool.kind === 'edit') this.checkpoint(String(call.input.path ?? ''))
