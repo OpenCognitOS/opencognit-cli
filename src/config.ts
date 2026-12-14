@@ -49,6 +49,14 @@ export const PRESETS: Record<string, ProviderPreset> = {
   },
   groq: { kind: 'openai', label: 'Groq', baseURL: 'https://api.groq.com/openai/v1', keyEnv: 'GROQ_API_KEY', tag: 'free tier, fast', keyUrl: 'https://console.groq.com/keys' },
   ollama: { kind: 'openai', label: 'Ollama', baseURL: 'http://localhost:11434/v1', tag: 'local, free, nothing leaves your machine' },
+  ollamacloud: {
+    kind: 'openai',
+    label: 'Ollama Cloud',
+    baseURL: 'https://ollama.com/v1',
+    keyEnv: 'OLLAMA_API_KEY',
+    tag: 'large open models, hosted',
+    keyUrl: 'https://ollama.com/settings/keys',
+  },
   lmstudio: { kind: 'openai', label: 'LM Studio', baseURL: 'http://localhost:1234/v1', tag: 'local, free' },
   llamacpp: { kind: 'openai', label: 'llama.cpp server', baseURL: 'http://localhost:8080/v1', tag: 'local, free' },
   deepseek: {

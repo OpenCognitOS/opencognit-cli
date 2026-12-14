@@ -109,8 +109,10 @@ for (const model of models) {
       verdict = String(err.message ?? err)
     }
     const ok = verdict === true
-    results.push({ model, task: name, ok, reason: ok ? '' : verdict, seconds, exit: r.status, stderr: (r.stderr ?? '').slice(-600) })
-    console.log(`${ok ? 'PASS' : 'FAIL'}  ${model.padEnd(40)} ${name.padEnd(18)} ${seconds.toFixed(1).padStart(6)}s  ${ok ? '' : verdict}`)
+    // an overloaded or rate-limited provider says nothing about the CLI: skipped, not failed
+    const skipped = !ok && /Rate limit reached|429/.test(r.stderr ?? '')
+    results.push({ model, task: name, ok, skipped, reason: ok ? '' : verdict, seconds, exit: r.status, stderr: (r.stderr ?? '').slice(-600) })
+    console.log(`${ok ? 'PASS' : skipped ? 'SKIP' : 'FAIL'}  ${model.padEnd(40)} ${name.padEnd(18)} ${seconds.toFixed(1).padStart(6)}s  ${ok ? '' : skipped ? 'provider busy (429)' : verdict}`)
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
@@ -121,5 +123,7 @@ fs.mkdirSync(out, { recursive: true })
 const file = path.join(out, `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`)
 fs.writeFileSync(file, JSON.stringify({ date: new Date().toISOString(), results }, null, 2))
 const passed = results.filter((r) => r.ok).length
-console.log(`\n${passed}/${results.length} passed · ${path.relative(ROOT, file)}`)
-process.exit(passed === results.length ? 0 : 1)
+const skipped = results.filter((r) => r.skipped).length
+const counted = results.length - skipped
+console.log(`\n${passed}/${counted} passed${skipped ? ` · ${skipped} skipped (provider busy)` : ''} · ${path.relative(ROOT, file)}`)
+process.exit(passed === counted ? 0 : 1)
