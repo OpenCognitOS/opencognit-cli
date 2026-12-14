@@ -71,8 +71,8 @@ export function App({
   const [model, setModel] = useState({ name: info_.model, provider: info_.provider })
   const { exit } = useApp()
   const { columns, rows } = useWindowSize()
-  // one column of margin on each side plus one spare, so no line ever touches the right edge and wraps
-  const width = Math.max(24, Math.min(columns - 3, 100))
+  // full window width: one column of margin on each side plus one spare, so no line touches the right edge and wraps
+  const width = Math.max(24, columns - 3)
   // On a resize, earlier output (start box, transcript) was drawn for the old width: clear the screen
   // and draw everything again at the new width, like Claude Code does
   const [redraw, setRedraw] = useState(0)
