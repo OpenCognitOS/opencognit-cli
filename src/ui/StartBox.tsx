@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink'
-import { LOGO } from './logo.js'
+import { LOGO, LOGO_SMALL } from './logo.js'
 import { TitledBox } from './parts.js'
 import { C } from './theme.js'
 
@@ -14,6 +14,47 @@ export interface StartInfo {
   lastNote: string | null
   rules: number
   mode: string
+  // three-line header instead of the big box (inside OpenCognit, or after the first start)
+  compact: boolean
+}
+
+// Compact header: small logo and three lines, nothing boxed
+export function CompactHeader({ info }: { info: StartInfo }) {
+  const lines = [
+    <Text key="a">
+      <Text color={C.goldBright} bold>
+        OpenCognit
+      </Text>
+      <Text color={C.faint}>{` ${info.version}`}</Text>
+    </Text>,
+    info.model ? (
+      <Text key="b" wrap="truncate-end">
+        <Text color={C.text}>{info.model}</Text>
+        <Text color={C.faint}>{` · ${info.provider} · ${info.mode}`}</Text>
+      </Text>
+    ) : (
+      <Text key="b" color={C.warningText}>
+        no model yet · pick a provider below
+      </Text>
+    ),
+    <Text key="c" wrap="truncate-middle">
+      <Text color={C.faint}>{info.folder}</Text>
+      {info.branch ? <Text color={C.gold}>{`  ${info.branch}`}</Text> : null}
+      <Text color={C.faint}>{` · ${info.notes === 1 ? '1 note' : `${info.notes} notes`} · ${info.rules} rules`}</Text>
+    </Text>,
+  ]
+  return (
+    <Box flexDirection="column">
+      {LOGO_SMALL.map((row, i) => (
+        <Box key={i}>
+          <Box width={12} flexShrink={0}>
+            <Text color={C.gold}>{' ' + row}</Text>
+          </Box>
+          {lines[i]}
+        </Box>
+      ))}
+    </Box>
+  )
 }
 
 const LEFT = 34

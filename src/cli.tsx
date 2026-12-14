@@ -73,6 +73,9 @@ function parse(argv: string[]): Args {
   return out
 }
 
+// The OpenCognit app gives every terminal it starts its own session variables
+export const insideOpenCognit = (): boolean => Boolean(process.env.OPENCOGNIT_SESSION_ID || process.env.OPENCOGNIT_CLI || process.env.OPENCOGNIT_GUARD)
+
 const home = (p: string): string => (p.startsWith(os.homedir()) ? '~' + p.slice(os.homedir().length) : p)
 
 async function main(): Promise<void> {
@@ -162,6 +165,9 @@ async function main(): Promise<void> {
     lastNote: notes.at(-1)?.text ?? null,
     rules: DEFAULT_GUARDRAILS.length,
     mode: MODE_LABEL[agent?.mode ?? 'ask'],
+    // The big welcome box only for a first start in a plain terminal. Inside OpenCognit the tile already
+    // shows name and logo, so the header stays as small as other CLIs keep theirs.
+    compact: insideOpenCognit() || notes.length > 0 || sessions.list(1).length > 0,
   }
   // /model and the first-run setup: switch to another model, keep the conversation
   const connect = (spec: string, previous: Agent | null): Agent | { error: string } => {

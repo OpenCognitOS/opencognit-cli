@@ -13,7 +13,7 @@ import { Pick, type PickItem } from './Pick.js'
 import { Prompt } from './Prompt.js'
 import { Config } from './Config.js'
 import { Setup } from './Setup.js'
-import { StartBox, type StartInfo } from './StartBox.js'
+import { CompactHeader, StartBox, type StartInfo } from './StartBox.js'
 import { C } from './theme.js'
 
 type Item =
@@ -422,6 +422,12 @@ export function App({
 function ItemView({ item, info, width }: { item: Item; info: StartInfo; width: number }) {
   switch (item.kind) {
     case 'start':
+      if (info.compact || width < 72)
+        return (
+          <Box marginBottom={1}>
+            <CompactHeader info={info} />
+          </Box>
+        )
       return (
         <Box flexDirection="column">
           <StartBox info={info} width={width} />
