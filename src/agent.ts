@@ -505,7 +505,7 @@ export function errorText(err: unknown): string {
   if (err instanceof Error) {
     const status = (err as { status?: number }).status
     if (status === 429) return `Rate limit reached: ${err.message}\nFree tiers have per-minute and daily limits. Wait a moment, or switch with /model.`
-    if (status === 401 || status === 403) return `The provider refused the key (${status}). Enter a new one with /model.`
+    if (status === 401 || status === 403) return `The provider refused the key (${status}). Enter a new one: /model, pick the provider, press k.`
     if (status === 402) return `The provider wants payment: this key has no credits or plan for the API (${err.message.replace(/^402:?\s*/, '').slice(0, 160)}). Add credits there, or switch with /model.`
     return status ? `${status}: ${err.message}` : err.message
   }

@@ -6,6 +6,7 @@ import { COMMANDS } from '../commands.js'
 import { Sessions, type History } from '../sessions.js'
 import { commandMatches, type SettingsStore } from '../settings.js'
 import { contextBar } from '../context.js'
+import { PRESETS, removeKey } from '../config.js'
 import { skillDirs } from '../skills.js'
 import type { DiffLine } from '../tools.js'
 import { Approval } from './Approval.js'
@@ -228,6 +229,14 @@ export function App({
         return info('Fresh conversation. Memory stays.')
       case '/model':
         return setSetup(true)
+      case '/logout': {
+        // without a name: the provider of the current model
+        const provider = arg || (Object.entries(PRESETS).find(([, p]) => p.label === model.provider)?.[0] ?? '')
+        if (!provider) return info('Name the provider, e.g. /logout openrouter')
+        return removeKey(provider)
+          ? info(`Saved key for ${PRESETS[provider]?.label ?? provider} removed from this computer. Add a new one with /model.`)
+          : push({ kind: 'notice', tone: 'warn', text: `No saved key for ${provider}.` })
+      }
       case '/config':
       case '/settings':
         return setConfig(true)

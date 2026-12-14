@@ -49,6 +49,11 @@ export function Setup({ width, onDone, onCancel }: { width: number; onDone: (spe
       if (key.upArrow) setIndex((i) => (i + ORDER.length - 1) % ORDER.length)
       else if (key.downArrow) setIndex((i) => (i + 1) % ORDER.length)
       else if (key.return) choose(ORDER[index])
+      // k: enter a new key for this provider, even when one is saved
+      else if (ch === 'k' && PRESETS[ORDER[index]].keyEnv) {
+        setText('')
+        setStep({ kind: 'key', provider: ORDER[index] })
+      }
       return
     }
     if (step.kind === 'key') {
@@ -105,10 +110,11 @@ export function Setup({ width, onDone, onCancel }: { width: number; onDone: (spe
                 {p.label.padEnd(20)}
               </Text>
               <Text color={p.tag?.includes('free') ? C.success : C.faint}>{p.tag ?? ''}</Text>
+              {p.keyEnv && keyFor(id, p) ? <Text color={C.gold}>{`${p.tag ? '  ·  ' : ''}key saved`}</Text> : null}
             </Text>
           )
         })}
-        <Box marginTop={1}>{hint('↑↓ choose · Enter select' + (onCancel ? ' · Esc close' : ''))}</Box>
+        <Box marginTop={1}>{hint('↑↓ choose · Enter select · k new key' + (onCancel ? ' · Esc close' : ''))}</Box>
       </TitledBox>
     )
   }

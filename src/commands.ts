@@ -8,7 +8,8 @@ export interface CommandInfo {
 export const COMMANDS: CommandInfo[] = [
   { name: '/help', description: 'commands and keys' },
   { name: '/init', description: 'look around and save what matters about this project' },
-  { name: '/model', description: 'switch provider or model' },
+  { name: '/model', description: 'switch provider or model (k: new API key)' },
+  { name: '/logout', args: '[provider]', description: 'forget the saved API key of a provider' },
   { name: '/config', description: 'settings: approvals, guardrails, memory, allowed commands' },
   { name: '/mode', args: '[ask|edits|auto]', description: 'how much it may do without asking' },
   { name: '/allow', args: '<command>', description: 'let a command run without asking in this project' },

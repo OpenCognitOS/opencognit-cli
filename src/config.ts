@@ -95,6 +95,15 @@ export function saveKey(provider: string, key: string): void {
   fs.chmodSync(keysFile(), 0o600)
 }
 
+// Forget a saved key (an environment variable still wins)
+export function removeKey(provider: string): boolean {
+  const keys = loadKeys()
+  if (!(provider in keys)) return false
+  delete keys[provider]
+  fs.writeFileSync(keysFile(), JSON.stringify(keys, null, 2) + '\n', { mode: 0o600 })
+  return true
+}
+
 export function keyFor(provider: string, preset: ProviderPreset): string | undefined {
   return (preset.keyEnv ? process.env[preset.keyEnv] : undefined) || loadKeys()[provider] || undefined
 }
