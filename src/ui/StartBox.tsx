@@ -19,7 +19,7 @@ export interface StartInfo {
 }
 
 // Compact header: small logo and three lines, nothing boxed
-export function CompactHeader({ info }: { info: StartInfo }) {
+export function CompactHeader({ info, width }: { info: StartInfo; width: number }) {
   const lines = [
     <Text key="a">
       <Text color={C.goldBright} bold>
@@ -43,14 +43,15 @@ export function CompactHeader({ info }: { info: StartInfo }) {
       <Text color={C.faint}>{` · ${info.notes === 1 ? '1 note' : `${info.notes} notes`} · ${info.rules} rules`}</Text>
     </Text>,
   ]
+  // three text lines next to the middle of the five logo rows
   return (
     <Box flexDirection="column">
       {LOGO_SMALL.map((row, i) => (
         <Box key={i}>
-          <Box width={12} flexShrink={0}>
+          <Box width={14} flexShrink={0}>
             <Text color={C.gold}>{' ' + row}</Text>
           </Box>
-          {lines[i]}
+          <Box width={Math.max(10, width - 14)}>{lines[i - 1] ?? null}</Box>
         </Box>
       ))}
     </Box>

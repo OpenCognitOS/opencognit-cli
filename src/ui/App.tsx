@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { Box, Static, Text, useApp, useInput, useWindowSize } from 'ink'
-import { useEffect, useRef, useState } from 'react'
+import { Box, measureElement, Static, Text, useApp, useInput, useWindowSize, type DOMElement } from 'ink'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Agent, errorText, MODE_LABEL, MODES, type AgentEvent, type Answer, type ApprovalRequest, type Mode } from '../agent.js'
 import { COMMANDS } from '../commands.js'
 import { Sessions, type History } from '../sessions.js'
@@ -70,7 +70,7 @@ export function App({
   const [setup, setSetup] = useState(!initialAgent)
   const [model, setModel] = useState({ name: info_.model, provider: info_.provider })
   const { exit } = useApp()
-  const { columns } = useWindowSize()
+  const { columns, rows } = useWindowSize()
   // one column of margin on each side plus one spare, so no line ever touches the right edge and wraps
   const width = Math.max(24, Math.min(columns - 3, 100))
   // On a resize, earlier output (start box, transcript) was drawn for the old width: clear the screen
@@ -331,17 +331,38 @@ export function App({
     }
   })
 
+  // Keep the prompt at the bottom of the window like Claude Code: while the transcript is shorter than
+  // the window, an empty spacer fills the gap. Each printed item reports its height once (per width).
+  const heights = useRef(new Map<string, number>())
+  const [, setMeasured] = useState(0)
+  const onHeight = (key: string, h: number): void => {
+    if (heights.current.get(key) === h) return
+    heights.current.set(key, h)
+    setMeasured((n) => n + 1)
+  }
+  let printed = 0
+  let pending = false
+  for (const item of items) {
+    const h = heights.current.get(`${item.id}:${width}`)
+    if (h === undefined) pending = true
+    printed += h ?? 0
+  }
+  // while a new item is not measured yet, no filler: otherwise that frame overflows and scrolls the header away
+  const fill = pending ? 0 : Math.max(0, rows - printed - 1)
   const inputActive = !busy && !approval && !setup && !overlay && !config
 
   return (
     <Box flexDirection="column">
       <Static key={redraw} items={items}>
         {(item) => (
-          <Box key={item.id} paddingX={1} flexDirection="column">
+          <Measured key={item.id} id={`${item.id}:${width}`} onHeight={onHeight}>
             <ItemView item={item} info={info_} width={width} />
-          </Box>
+          </Measured>
         )}
       </Static>
+      {/* the layout puts the empty space above the prompt in the same frame, so nothing overflows */}
+      <Box flexDirection="column" minHeight={fill}>
+      <Box flexGrow={1} />
       <Box paddingX={1} flexDirection="column">
         {live ? (
           <Box marginTop={1} width={width}>
@@ -415,6 +436,20 @@ export function App({
           </Box>
         </Box>
       </Box>
+      </Box>
+    </Box>
+  )
+}
+
+// A printed item that tells its height once it has been laid out
+function Measured({ id, onHeight, children }: { id: string; onHeight: (id: string, h: number) => void; children: ReactNode }) {
+  const ref = useRef<DOMElement>(null)
+  useLayoutEffect(() => {
+    if (ref.current) onHeight(id, measureElement(ref.current).height)
+  })
+  return (
+    <Box ref={ref} paddingX={1} flexDirection="column">
+      {children}
     </Box>
   )
 }
@@ -425,7 +460,7 @@ function ItemView({ item, info, width }: { item: Item; info: StartInfo; width: n
       if (info.compact || width < 72)
         return (
           <Box marginBottom={1}>
-            <CompactHeader info={info} />
+            <CompactHeader info={info} width={width} />
           </Box>
         )
       return (
