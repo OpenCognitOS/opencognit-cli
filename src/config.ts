@@ -20,18 +20,73 @@ export interface ProviderPreset {
   keyEnv?: string
   // used when the model is given as just the provider name
   defaultModel?: string
+  // short hint in the setup list, e.g. "free tier"
+  tag?: string
+  // where to create a key
+  keyUrl?: string
+  // shown before choosing it, e.g. how the provider may use prompts
+  caution?: string
 }
 
 // Built-in providers. Anything that speaks the OpenAI chat API can be added in config.json.
 export const PRESETS: Record<string, ProviderPreset> = {
-  deepseek: { kind: 'openai', label: 'DeepSeek API', baseURL: 'https://api.deepseek.com', keyEnv: 'DEEPSEEK_API_KEY', defaultModel: 'deepseek-chat' },
-  anthropic: { kind: 'anthropic', label: 'Anthropic API', keyEnv: 'ANTHROPIC_API_KEY', defaultModel: 'claude-opus-5-5' },
-  openai: { kind: 'openai', label: 'OpenAI API', keyEnv: 'OPENAI_API_KEY' },
-  openrouter: { kind: 'openai', label: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY' },
-  mistral: { kind: 'openai', label: 'Mistral API', baseURL: 'https://api.mistral.ai/v1', keyEnv: 'MISTRAL_API_KEY' },
+  gemini: {
+    kind: 'openai',
+    label: 'Google Gemini API',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    keyEnv: 'GEMINI_API_KEY',
+    tag: 'free tier',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    caution: 'On the free tier Google may use your prompts to improve its products.',
+  },
+  openrouter: {
+    kind: 'openai',
+    label: 'OpenRouter',
+    baseURL: 'https://openrouter.ai/api/v1',
+    keyEnv: 'OPENROUTER_API_KEY',
+    tag: 'free models, daily limit',
+    keyUrl: 'https://openrouter.ai/keys',
+  },
+  groq: { kind: 'openai', label: 'Groq', baseURL: 'https://api.groq.com/openai/v1', keyEnv: 'GROQ_API_KEY', tag: 'free tier, fast', keyUrl: 'https://console.groq.com/keys' },
+  ollama: { kind: 'openai', label: 'Ollama', baseURL: 'http://localhost:11434/v1', tag: 'local, free, nothing leaves your machine' },
+  deepseek: {
+    kind: 'openai',
+    label: 'DeepSeek API',
+    baseURL: 'https://api.deepseek.com',
+    keyEnv: 'DEEPSEEK_API_KEY',
+    defaultModel: 'deepseek-chat',
+    tag: 'low cost',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+  },
+  anthropic: { kind: 'anthropic', label: 'Anthropic API', keyEnv: 'ANTHROPIC_API_KEY', defaultModel: 'claude-opus-5-5', keyUrl: 'https://console.anthropic.com/settings/keys' },
+  openai: { kind: 'openai', label: 'OpenAI API', keyEnv: 'OPENAI_API_KEY', keyUrl: 'https://platform.openai.com/api-keys' },
+  mistral: { kind: 'openai', label: 'Mistral API', baseURL: 'https://api.mistral.ai/v1', keyEnv: 'MISTRAL_API_KEY', keyUrl: 'https://console.mistral.ai/api-keys' },
   zai: { kind: 'openai', label: 'Z.ai API', baseURL: 'https://api.z.ai/api/paas/v4', keyEnv: 'ZAI_API_KEY' },
   moonshot: { kind: 'openai', label: 'Moonshot API', baseURL: 'https://api.moonshot.ai/v1', keyEnv: 'MOONSHOT_API_KEY' },
-  ollama: { kind: 'openai', label: 'Ollama', baseURL: 'http://localhost:11434/v1' },
+  cerebras: { kind: 'openai', label: 'Cerebras', baseURL: 'https://api.cerebras.ai/v1', keyEnv: 'CEREBRAS_API_KEY', tag: 'fast', keyUrl: 'https://cloud.cerebras.ai' },
+}
+
+// Keys entered in the setup live in their own file, readable only by the user.
+// An environment variable always wins over a saved key.
+const keysFile = (): string => path.join(configDir(), 'keys.json')
+
+export function loadKeys(): Record<string, string> {
+  try {
+    return JSON.parse(fs.readFileSync(keysFile(), 'utf8')) as Record<string, string>
+  } catch {
+    return {}
+  }
+}
+
+export function saveKey(provider: string, key: string): void {
+  fs.mkdirSync(configDir(), { recursive: true })
+  const keys = { ...loadKeys(), [provider]: key }
+  fs.writeFileSync(keysFile(), JSON.stringify(keys, null, 2) + '\n', { mode: 0o600 })
+  fs.chmodSync(keysFile(), 0o600)
+}
+
+export function keyFor(provider: string, preset: ProviderPreset): string | undefined {
+  return (preset.keyEnv ? process.env[preset.keyEnv] : undefined) || loadKeys()[provider] || undefined
 }
 
 export interface Config {
@@ -71,8 +126,8 @@ export function resolveModel(config: Config, wanted?: string): ModelChoice | { e
     if (!preset) return { error: `Unknown provider “${provider}”. Known: ${Object.keys(presets).join(', ')}` }
     const name = model || preset.defaultModel
     if (!name) return { error: `Name a model for ${preset.label}, e.g. ${provider}/<model>` }
-    const apiKey = preset.keyEnv ? process.env[preset.keyEnv] : undefined
-    if (preset.keyEnv && !apiKey) return { error: `Set ${preset.keyEnv} to use ${preset.label}` }
+    const apiKey = keyFor(provider, preset)
+    if (preset.keyEnv && !apiKey) return { error: `No key for ${preset.label} yet. Run /model, or set ${preset.keyEnv}.` }
     return { provider, preset, model: name, apiKey }
   }
   if (spec) {
@@ -82,7 +137,7 @@ export function resolveModel(config: Config, wanted?: string): ModelChoice | { e
   for (const [id, p] of Object.entries(presets)) {
     if (p.keyEnv && process.env[p.keyEnv] && p.defaultModel) return pick(id)
   }
-  return { error: 'No model set up yet. Set DEEPSEEK_API_KEY or ANTHROPIC_API_KEY, or run with --model provider/model' }
+  return { error: 'No model set up yet.' }
 }
 
 // Stable folder name for a project (memory, sessions, allowed rules)

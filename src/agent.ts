@@ -54,7 +54,7 @@ export class Agent {
   // input tokens of the last request: how full the context is
   context = 0
   mode: Mode = 'ask'
-  private allowBash = false
+  allowBash = false
   private controller: AbortController | null = null
   private rules: CompiledRule[]
 
@@ -235,6 +235,8 @@ export class Agent {
 export function errorText(err: unknown): string {
   if (err instanceof Error) {
     const status = (err as { status?: number }).status
+    if (status === 429) return `Rate limit reached: ${err.message}\nFree tiers have per-minute and daily limits. Wait a moment, or switch with /model.`
+    if (status === 401 || status === 403) return `The provider refused the key (${status}). Enter a new one with /model.`
     return status ? `${status}: ${err.message}` : err.message
   }
   return String(err)

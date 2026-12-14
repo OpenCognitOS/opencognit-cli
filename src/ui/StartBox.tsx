@@ -37,7 +37,7 @@ export function StartBox({ info, width }: { info: StartInfo; width: number }) {
           <Text color={C.warningText} bold>
             Set up a model
           </Text>
-          <Text color={C.text}>{info.error}</Text>
+          <Text color={C.text}>Pick a provider below. Several have a free tier.</Text>
         </>
       ) : (
         <>

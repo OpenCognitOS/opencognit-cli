@@ -3,7 +3,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { render } from 'ink'
 import { Agent, MODE_LABEL, type Answer } from './agent.js'
-import { loadConfig, resolveModel } from './config.js'
+import { loadConfig, resolveModel, saveConfig } from './config.js'
 import { DEFAULT_GUARDRAILS } from './guard/guardrails.js'
 import { gitBranch, Memory, projectRoot } from './memory.js'
 import { createProvider } from './providers/index.js'
@@ -102,7 +102,21 @@ async function main(): Promise<void> {
     rules: DEFAULT_GUARDRAILS.length,
     mode: MODE_LABEL[agent?.mode ?? 'ask'],
   }
-  const app = render(<App agent={agent} info={info} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
+  // /model and the first-run setup: switch to another model, keep the conversation
+  const connect = (spec: string, previous: Agent | null): Agent | { error: string } => {
+    const next = resolveModel(config, spec)
+    if ('error' in next) return next
+    config.model = spec
+    saveConfig(config)
+    const fresh = new Agent(createProvider(next), cwd, root, memory, config)
+    if (previous) {
+      fresh.messages = previous.messages
+      fresh.mode = previous.mode
+      fresh.allowBash = previous.allowBash
+    }
+    return fresh
+  }
+  const app = render(<App initialAgent={agent} info={info} connect={connect} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
   await app.waitUntilExit()
 }
 

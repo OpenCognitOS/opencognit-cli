@@ -9,7 +9,7 @@ Coding agent for the terminal that asks first and remembers your project.
 - **Guardrails on every shell command.** Commands are unpacked before they are checked (`bash -c`, `eval`, `$(…)`, chains, obfuscated forms), so a force push hidden inside a script still asks first. Destructive commands like `git reset --hard` or `rm -rf ~` are blocked outright.
 - **Secret scan before commits.** A commit that would include a key, a token or an `.env` file is stopped, with the finding shown.
 - **Project memory.** The agent saves short, lasting notes about your project (`/init`, or as it learns) and reads them at the start of every session. Notes live in your config folder, never in the repo.
-- **Any model.** Anthropic, DeepSeek, OpenAI, OpenRouter, Mistral, Z.ai, Moonshot, or local models through Ollama. Bring your own key.
+- **Any model.** Gemini, OpenRouter, Groq, DeepSeek, Anthropic, OpenAI, Mistral, Z.ai, Moonshot, Cerebras, or local models through Ollama. Bring your own key, several have a free tier.
 - **No telemetry.** Nothing is sent anywhere except to the model provider you choose.
 
 ## Try it from source
@@ -17,9 +17,14 @@ Coding agent for the terminal that asks first and remembers your project.
 ```bash
 npm install
 npm run build
-export DEEPSEEK_API_KEY=…        # or ANTHROPIC_API_KEY, OPENAI_API_KEY …
 node dist/cli.js                  # or: npm link, then `opencognit`
 ```
+
+On first start it asks for a provider, a key and a model, and lists the provider's models live.
+Free to start: **Google Gemini API** (free tier; Google may use free-tier prompts to improve its products),
+**OpenRouter** (free models with a daily limit), **Groq** (free tier), or **Ollama** (local, nothing leaves your machine).
+Keys are saved only on your computer (`keys.json` in the config folder, readable only by you);
+environment variables like `GEMINI_API_KEY` always win.
 
 ```
 opencognit                         start in the current folder

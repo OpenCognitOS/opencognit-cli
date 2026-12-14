@@ -4,6 +4,7 @@ import { Agent, MODE_LABEL, MODES, type AgentEvent, type Answer, type ApprovalRe
 import type { DiffLine } from '../tools.js'
 import { Approval } from './Approval.js'
 import { Diff, Note, TitledBox } from './parts.js'
+import { Setup } from './Setup.js'
 import { StartBox, type StartInfo } from './StartBox.js'
 import { C } from './theme.js'
 
@@ -36,7 +37,20 @@ export const HELP = [
 const INIT_PROMPT =
   'Look around this project: the README, the build and test setup, the folder layout, conventions. Then save the most useful lasting facts with remember (at most 10 short notes) and give me a two-line summary.'
 
-export function App({ agent, info, firstPrompt }: { agent: Agent | null; info: StartInfo; firstPrompt?: string }) {
+export function App({
+  initialAgent,
+  info,
+  firstPrompt,
+  connect,
+}: {
+  initialAgent: Agent | null
+  info: StartInfo
+  firstPrompt?: string
+  connect: (spec: string, previous: Agent | null) => Agent | { error: string }
+}) {
+  const [agent, setAgent] = useState<Agent | null>(initialAgent)
+  const [setup, setSetup] = useState(!initialAgent && !info.error?.startsWith('Unknown'))
+  const [model, setModel] = useState({ name: info.model, provider: info.provider })
   const { exit } = useApp()
   const { columns } = useWindowSize()
   const width = Math.max(40, Math.min(columns - 2, 100))
@@ -81,7 +95,7 @@ export function App({ agent, info, firstPrompt }: { agent: Agent | null; info: S
 
   const send = async (prompt: string): Promise<void> => {
     if (!agent) {
-      push({ kind: 'notice', tone: 'warn', text: info.error ?? 'No model set up.' })
+      setSetup(true)
       return
     }
     push({ kind: 'user', text: prompt })
@@ -124,7 +138,7 @@ export function App({ agent, info, firstPrompt }: { agent: Agent | null; info: S
         })
         return true
       case '/model':
-        push({ kind: 'notice', tone: 'info', text: `${info.model ? `${info.model} via ${info.provider}` : 'No model set up.'}\nChange it with --model provider/model or OPENCOGNIT_MODEL, e.g. deepseek/deepseek-chat, anthropic/claude-opus-5-5, ollama/<model>.` })
+        setSetup(true)
         return true
       case '/init':
         void send(INIT_PROMPT)
@@ -142,7 +156,18 @@ export function App({ agent, info, firstPrompt }: { agent: Agent | null; info: S
     if (firstPrompt) void send(firstPrompt)
   }, [])
 
+  const onSetup = (spec: string): void => {
+    setSetup(false)
+    const next = connect(spec, agent)
+    if ('error' in next) return push({ kind: 'notice', tone: 'error', text: next.error })
+    setAgent(next)
+    setMode(next.mode)
+    setModel({ name: next.provider.model, provider: next.provider.label })
+    push({ kind: 'notice', tone: 'info', text: `Using ${next.provider.model} via ${next.provider.label}. Change it any time with /model.` })
+  }
+
   useInput((ch, key) => {
+    if (setup && !(key.ctrl && ch === 'c')) return
     if (key.ctrl && ch === 'c') {
       if (busy && agent) return agent.interrupt()
       if (ctrlC) return exit()
@@ -211,13 +236,18 @@ export function App({ agent, info, firstPrompt }: { agent: Agent | null; info: S
             <Text color={C.faint}>thinking · Esc to interrupt</Text>
           </Box>
         ) : null}
+        {setup ? (
+          <Box marginTop={1}>
+            <Setup width={width} onDone={onSetup} onCancel={agent ? () => setSetup(false) : undefined} />
+          </Box>
+        ) : null}
         <Box marginTop={1}>
-          <TitledBox color={approval ? C.faint : C.gold} width={width}>
+          <TitledBox color={approval || setup ? C.faint : C.gold} width={width}>
             <Text>
               <Text color={C.goldBright}>{'› '}</Text>
               <Text color={C.strong}>{input}</Text>
-              {!busy && !approval ? <Text color={C.gold}>▌</Text> : null}
-              {!input && !busy ? <Text color={C.faint}>{' Ask for a change, or /help'}</Text> : null}
+              {!busy && !approval && !setup ? <Text color={C.gold}>▌</Text> : null}
+              {!input && !busy && !setup ? <Text color={C.faint}>{' Ask for a change, or /help'}</Text> : null}
             </Text>
           </TitledBox>
         </Box>
@@ -226,7 +256,7 @@ export function App({ agent, info, firstPrompt }: { agent: Agent | null; info: S
             <Text color={ctrlC ? C.warningText : C.muted}>{ctrlC ? 'Press Ctrl+C again to quit' : MODE_LABEL[mode]}</Text>
             {ctrlC ? null : <Text color={C.faint}> · ⇧Tab change</Text>}
           </Text>
-          <Text color={C.faint}>{info.model ? `${info.model} · ${tokens(agent?.context ?? 0)} context · ${tokens((agent?.usage.input ?? 0) + (agent?.usage.output ?? 0))} tokens` : 'no model'}</Text>
+          <Text color={C.faint}>{model.name ? `${model.name} · ${tokens(agent?.context ?? 0)} context · ${tokens((agent?.usage.input ?? 0) + (agent?.usage.output ?? 0))} tokens` : 'no model'}</Text>
         </Box>
       </Box>
     </Box>

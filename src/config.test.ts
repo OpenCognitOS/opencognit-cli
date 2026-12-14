@@ -1,5 +1,8 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { resolveModel } from './config'
+import { keyFor, PRESETS, resolveModel, saveKey } from './config'
 
 const saved = { ...process.env }
 afterEach(() => {
@@ -21,5 +24,19 @@ describe('resolveModel', () => {
     expect('error' in resolveModel({}, 'ollama')).toBe(true)
     const c = resolveModel({}, 'ollama/qwen3-coder')
     expect('error' in c ? c.error : c.model).toBe('qwen3-coder')
+  })
+})
+
+describe('saved keys', () => {
+  it('are readable only by the user and lose to the environment', () => {
+    process.env.OPENCOGNIT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-keys-'))
+    delete process.env.GEMINI_API_KEY
+    saveKey('gemini', 'saved')
+    expect(keyFor('gemini', PRESETS.gemini)).toBe('saved')
+    if (process.platform !== 'win32') expect(fs.statSync(path.join(process.env.OPENCOGNIT_HOME, 'keys.json')).mode & 0o777).toBe(0o600)
+    process.env.GEMINI_API_KEY = 'env'
+    expect(keyFor('gemini', PRESETS.gemini)).toBe('env')
+    const c = resolveModel({}, 'gemini/some-model')
+    expect('error' in c ? c.error : c.apiKey).toBe('env')
   })
 })
