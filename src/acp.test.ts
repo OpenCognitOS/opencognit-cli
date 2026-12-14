@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { runAcp } from './acp'
 import { Agent } from './agent'
 import { Memory } from './memory'
+import { SettingsStore } from './settings'
 import type { Provider, Turn } from './providers/types'
 import { Sessions } from './sessions'
 
@@ -52,7 +53,7 @@ function client(turns: Partial<Turn>[], answer: (params: Record<string, unknown>
     output,
     version: 'test',
     sessionsFor: (d) => new Sessions(d),
-    createAgent: (d) => new Agent(provider, d, d, new Memory(d), {}),
+    createAgent: (d) => new Agent(provider, d, d, new Memory(d), {}, new SettingsStore(d)),
   })
   let id = 100
   const call = (method: string, params: object) =>

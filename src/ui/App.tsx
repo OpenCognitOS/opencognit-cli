@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from 'react'
 import { Agent, errorText, MODE_LABEL, MODES, type AgentEvent, type Answer, type ApprovalRequest, type Mode } from '../agent.js'
 import { COMMANDS } from '../commands.js'
 import { Sessions, type History } from '../sessions.js'
+import { commandMatches, type SettingsStore } from '../settings.js'
 import type { DiffLine } from '../tools.js'
 import { Approval } from './Approval.js'
 import { Markdown } from './markdown.js'
 import { Diff, Note } from './parts.js'
 import { Pick, type PickItem } from './Pick.js'
 import { Prompt } from './Prompt.js'
+import { Config } from './Config.js'
 import { Setup } from './Setup.js'
 import { StartBox, type StartInfo } from './StartBox.js'
 import { C } from './theme.js'
@@ -52,6 +54,7 @@ export function App({
   connect,
   sessions,
   history,
+  settings,
   session: given,
 }: {
   initialAgent: Agent | null
@@ -60,6 +63,7 @@ export function App({
   connect: (spec: string, previous: Agent | null) => Agent | { error: string }
   sessions: Sessions
   history: History
+  settings: SettingsStore
   session?: { id: string; started?: string; title?: string; turns: number }
 }) {
   const [agent, setAgent] = useState<Agent | null>(initialAgent)
@@ -67,11 +71,26 @@ export function App({
   const [model, setModel] = useState({ name: info_.model, provider: info_.provider })
   const { exit } = useApp()
   const { columns } = useWindowSize()
-  const width = Math.max(40, Math.min(columns - 2, 100))
+  // one column of margin on each side plus one spare, so no line ever touches the right edge and wraps
+  const width = Math.max(24, Math.min(columns - 3, 100))
+  // On a resize, earlier output (start box, transcript) was drawn for the old width: clear the screen
+  // and draw everything again at the new width, like Claude Code does
+  const [redraw, setRedraw] = useState(0)
+  const lastColumns = useRef(columns)
+  useEffect(() => {
+    if (columns === lastColumns.current) return
+    const t = setTimeout(() => {
+      lastColumns.current = columns
+      process.stdout.write('\x1b[2J\x1b[3J\x1b[H')
+      setRedraw((n) => n + 1)
+    }, 120)
+    return () => clearTimeout(t)
+  }, [columns])
   const [items, setItems] = useState<Item[]>([{ id: nextId++, kind: 'start' }])
   const [live, setLive] = useState('')
   const [running, setRunning] = useState<{ verb: string; target: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [config, setConfig] = useState(false)
   const [overlay, setOverlay] = useState<{ title: string; items: PickItem[]; empty: string; onPick: (id: string) => void } | null>(null)
   const session = useRef({ id: given?.id ?? Sessions.newId(), started: given?.started ?? new Date().toISOString(), title: given?.title ?? '' })
   const [approval, setApproval] = useState<{ req: ApprovalRequest; resolve: (a: Answer) => void } | null>(null)
@@ -163,6 +182,16 @@ export function App({
         return info('Fresh conversation. Memory stays.')
       case '/model':
         return setSetup(true)
+      case '/config':
+      case '/settings':
+        return setConfig(true)
+      case '/allow':
+      case '/deny': {
+        const key = name === '/allow' ? 'allow' : 'deny'
+        if (!arg) return info(`Give a command, e.g. ${name} npm test   (see /config for the lists)`)
+        settings.addTo('project', key, arg)
+        return info(`${key === 'allow' ? 'Runs without asking' : 'Always refused'} from now on in this project: ${arg}${key === 'allow' && settings.get().deny.some((p) => commandMatches(p, arg)) ? '  (but a deny entry still wins)' : ''}`)
+      }
       case '/mode': {
         if (!agent) return setSetup(true)
         const next = (MODES as string[]).includes(arg) ? (arg as Mode) : MODES[(MODES.indexOf(agent.mode) + 1) % MODES.length]
@@ -286,7 +315,7 @@ export function App({
       setTimeout(() => setCtrlC(false), 1500)
       return
     }
-    if (setup || overlay) return
+    if (setup || overlay || config) return
     if (approval) {
       const answer = ch === 'y' ? 'once' : ch === 'a' ? 'always' : ch === 'n' || key.escape ? 'no' : null
       if (answer) {
@@ -302,11 +331,11 @@ export function App({
     }
   })
 
-  const inputActive = !busy && !approval && !setup && !overlay
+  const inputActive = !busy && !approval && !setup && !overlay && !config
 
   return (
     <Box flexDirection="column">
-      <Static items={items}>
+      <Static key={redraw} items={items}>
         {(item) => (
           <Box key={item.id} paddingX={1} flexDirection="column">
             <ItemView item={item} info={info_} width={width} />
@@ -342,6 +371,24 @@ export function App({
             <Setup width={width} onDone={onSetup} onCancel={agent ? () => setSetup(false) : undefined} />
           </Box>
         ) : null}
+        {config ? (
+          <Box marginTop={1}>
+            <Config
+              store={settings}
+              width={width}
+              model={model.name ? `${model.name} · ${model.provider}` : ''}
+              onModel={() => {
+                setConfig(false)
+                setSetup(true)
+              }}
+              onMode={(m) => {
+                if (agent) agent.mode = m
+                setMode(m)
+              }}
+              onClose={() => setConfig(false)}
+            />
+          </Box>
+        ) : null}
         {overlay ? (
           <Box marginTop={1}>
             <Pick title={overlay.title} items={overlay.items} empty={overlay.empty} width={width} onPick={overlay.onPick} onCancel={() => setOverlay(null)} />
@@ -351,11 +398,21 @@ export function App({
           <Prompt width={width} active={inputActive} dim={!inputActive} history={history.entries} placeholder="Ask for a change, or type / for commands" onSubmit={submit} />
         </Box>
         <Box width={width} justifyContent="space-between" paddingX={1}>
-          <Text>
-            <Text color={ctrlC ? C.warningText : C.muted}>{ctrlC ? 'Press Ctrl+C again to quit' : MODE_LABEL[mode]}</Text>
-            {ctrlC ? null : <Text color={C.faint}> · ⇧Tab change</Text>}
-          </Text>
-          <Text color={C.faint}>{model.name ? `${model.name} · ${tokens(agent?.context ?? 0)} context · ${tokens((agent?.usage.input ?? 0) + (agent?.usage.output ?? 0))} tokens` : 'no model'}</Text>
+          <Box flexShrink={0}>
+            <Text wrap="truncate-end">
+              <Text color={ctrlC ? C.warningText : C.muted}>{ctrlC ? 'Press Ctrl+C again to quit' : MODE_LABEL[mode]}</Text>
+              {ctrlC || width < 70 ? null : <Text color={C.faint}> · ⇧Tab change</Text>}
+            </Text>
+          </Box>
+          <Box flexShrink={1} marginLeft={2}>
+            <Text color={C.faint} wrap="truncate-start">
+              {model.name
+                ? width < 70
+                  ? `${tokens(agent?.context ?? 0)} context`
+                  : `${model.name} · ${tokens(agent?.context ?? 0)} context · ${tokens((agent?.usage.input ?? 0) + (agent?.usage.output ?? 0))} tokens`
+                : 'no model'}
+            </Text>
+          </Box>
         </Box>
       </Box>
     </Box>
@@ -368,17 +425,19 @@ function ItemView({ item, info, width }: { item: Item; info: StartInfo; width: n
       return (
         <Box flexDirection="column">
           <StartBox info={info} width={width} />
-          <Box marginTop={1} paddingLeft={1}>
+          <Box marginTop={1} paddingLeft={1} flexWrap="wrap" width={width}>
             {[
               ['/', ' commands    '],
               ['/init', ' learn this project    '],
               ['/resume', ' earlier conversation    '],
               ['⇧Tab', ' approval mode'],
             ].map(([k, v]) => (
-              <Text key={k}>
-                <Text color={C.gold}>{k}</Text>
-                <Text color={C.faint}>{v}</Text>
-              </Text>
+              <Box key={k}>
+                <Text>
+                  <Text color={C.gold}>{k}</Text>
+                  <Text color={C.faint}>{v}</Text>
+                </Text>
+              </Box>
             ))}
           </Box>
         </Box>

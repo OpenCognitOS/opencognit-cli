@@ -95,6 +95,8 @@ export interface Config {
   providers?: Record<string, ProviderPreset>
   // guardrail rules the user allowed for good, per project root
   allowedRules?: Record<string, string[]>
+  // user-wide settings (see settings.ts)
+  settings?: Partial<import('./settings.js').Settings>
 }
 
 export function loadConfig(): Config {

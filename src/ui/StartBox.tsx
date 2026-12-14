@@ -89,7 +89,7 @@ export function StartBox({ info, width }: { info: StartInfo; width: number }) {
   )
   if (narrow) {
     return (
-      <TitledBox title={title} color={C.gold} width={width}>
+      <TitledBox title={title} titleWidth={11 + info.version.length} color={C.gold} width={width}>
         {model}
         {where}
         {rule}

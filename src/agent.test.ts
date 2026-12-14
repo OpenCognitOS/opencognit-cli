@@ -5,6 +5,7 @@ import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { Agent, type AgentEvent, type Answer, type ApprovalRequest } from './agent'
 import { Memory } from './memory'
+import { SettingsStore } from './settings'
 import type { Provider, Turn } from './providers/types'
 
 // Provider that plays a fixed list of turns
@@ -35,8 +36,8 @@ beforeEach(() => {
   fs.writeFileSync(path.join(dir, 'app.ts'), 'const a = 1\nconst b = 2\n')
 })
 
-function run(provider: Provider, answers: Answer[], prompt = 'go') {
-  const agent = new Agent(provider, dir, dir, new Memory(dir), {})
+function run(provider: Provider, answers: Answer[], prompt = 'go', settings = new SettingsStore(dir)) {
+  const agent = new Agent(provider, dir, dir, new Memory(dir), {}, settings)
   const events: AgentEvent[] = []
   const asked: ApprovalRequest[] = []
   return {
@@ -145,5 +146,38 @@ describe('agent', () => {
     expect(summary).toContain('We added a field')
     expect(r.agent.messages).toHaveLength(2)
     expect(r.agent.messages[0].role === 'user' && r.agent.messages[0].content).toContain('We added a field')
+  })
+  it('allowed commands run without asking, "always" adds the command to the project list', async () => {
+    const st = new SettingsStore(dir)
+    st.addTo('project', 'allow', 'echo')
+    const bash = (command: string) => ({ id: '', name: 'bash', input: { command } })
+    const r = run(scripted([{ toolCalls: [bash('echo hi')] }, { toolCalls: [bash('git status --short')] }, { toolCalls: [bash('git status')] }, { text: 'ok' }]), ['always'], 'go', st)
+    await r.done
+    expect(r.asked).toHaveLength(1)
+    expect(r.asked[0].allowPatterns).toEqual(['git status'])
+    expect(st.get().allow).toEqual(['echo', 'git status'])
+  })
+
+  it('deny list blocks, a switched-off rule no longer asks, secret scan can be turned off', async () => {
+    const st = new SettingsStore(dir)
+    st.addTo('project', 'deny', 'curl')
+    st.addTo('project', 'disabledRules', 'approval-git-push')
+    st.set('project', 'secretScan', false)
+    const bash = (command: string) => ({ id: '', name: 'bash', input: { command } })
+    const r = run(scripted([{ toolCalls: [bash('curl example.com')] }, { toolCalls: [bash('git push --dry-run 2>/dev/null || true')] }, { text: 'ok' }]), [], 'go', st)
+    r.agent.mode = 'auto'
+    await r.done
+    expect(r.events.some((e) => e.type === 'blocked' && e.reason.includes('deny'))).toBe(true)
+    expect(r.asked).toHaveLength(0)
+  })
+
+  it('without memory the remember tool is not offered', async () => {
+    const st = new SettingsStore(dir)
+    st.set('user', 'memory', false)
+    let offered: string[] = []
+    const p: Provider = { label: 't', model: 't', async send({ tools }) { offered = tools.map((t) => t.name); return { text: 'ok', toolCalls: [], usage: { input: 1, output: 1 }, stop: 'end' } } }
+    await run(p, [], 'go', st).done
+    expect(offered).not.toContain('remember')
+    expect(offered).toContain('bash')
   })
 })

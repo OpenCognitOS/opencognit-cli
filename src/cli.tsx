@@ -9,6 +9,7 @@ import { DEFAULT_GUARDRAILS } from './guard/guardrails.js'
 import { gitBranch, Memory, projectRoot } from './memory.js'
 import { createProvider } from './providers/index.js'
 import { History, Sessions } from './sessions.js'
+import { SettingsStore } from './settings.js'
 import { runAcp } from './acp.js'
 import { App } from './ui/App.js'
 import type { StartInfo } from './ui/StartBox.js'
@@ -101,7 +102,7 @@ async function main(): Promise<void> {
         if ('error' in choice && !process.env.OPENCOGNIT_MOCK)
           return { error: `${choice.error} Open \`opencognit\` in a terminal once to pick a provider and key.` }
         const r = projectRoot(dir)
-        const a = new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), dir, r, new Memory(r), config)
+        const a = new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), dir, r, new Memory(r), config, new SettingsStore(r))
         a.extraInstructions = extra
         return a
       },
@@ -112,8 +113,9 @@ async function main(): Promise<void> {
   const cwd = process.cwd()
   const root = projectRoot(cwd)
   const memory = new Memory(root)
+  const settings = new SettingsStore(root)
   const choice = resolveModel(config, args.model)
-  const agent = 'error' in choice && !process.env.OPENCOGNIT_MOCK ? null : new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), cwd, root, memory, config)
+  const agent = 'error' in choice && !process.env.OPENCOGNIT_MOCK ? null : new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), cwd, root, memory, config, settings)
   if (agent) agent.extraInstructions = extra
   // the app starts each terminal with its own session id (--session-id) and resumes it (--resume)
   const sessions = new Sessions(root)
@@ -167,16 +169,15 @@ async function main(): Promise<void> {
     if ('error' in next) return next
     config.model = spec
     saveConfig(config)
-    const fresh = new Agent(createProvider(next), cwd, root, memory, config)
+    const fresh = new Agent(createProvider(next), cwd, root, memory, config, settings)
     fresh.extraInstructions = extra
     if (previous) {
       fresh.messages = previous.messages
       fresh.mode = previous.mode
-      fresh.allowBash = previous.allowBash
     }
     return fresh
   }
-  const app = render(<App initialAgent={agent} info={info} connect={connect} sessions={sessions} history={new History()} session={wanted ? { id: wanted, started: resumed?.started, title: resumed?.title, turns: resumed?.messages.filter((m) => m.role === 'user').length ?? 0 } : undefined} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
+  const app = render(<App initialAgent={agent} info={info} connect={connect} sessions={sessions} history={new History()} settings={settings} session={wanted ? { id: wanted, started: resumed?.started, title: resumed?.title, turns: resumed?.messages.filter((m) => m.role === 'user').length ?? 0 } : undefined} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
   await app.waitUntilExit()
 }
 

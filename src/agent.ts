@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { type Config, saveConfig } from './config.js'
+import { commandMatches, patternFor, type SettingsStore } from './settings.js'
 import { commitSecrets } from './guard/commit-secrets.js'
 import { expandCommand, withoutHeredocs } from './guard/command-expand.js'
 import { compileGuardrails, DEFAULT_GUARDRAILS, evaluateLine, localizeGuardrail, type CompiledRule, type GuardrailRule } from './guard/guardrails.js'
@@ -35,6 +36,8 @@ export interface ApprovalRequest {
   rule?: GuardrailRule
   unpacked?: UnpackedCommand[]
   preview?: DiffLine[]
+  // what "always" will allow from now on (shell commands)
+  allowPatterns?: string[]
 }
 
 export type AgentEvent =
@@ -58,11 +61,9 @@ export class Agent {
   // input tokens of the last request: how full the context is
   context = 0
   mode: Mode = 'ask'
-  allowBash = false
   private controller: AbortController | null = null
   // file contents before the agent changed them, one frame per prompt (for /undo)
   private checkpoints: Map<string, string | null>[] = []
-  private rules: CompiledRule[]
   // extra instructions from the app or --append-system-prompt-file
   extraInstructions = ''
 
@@ -72,12 +73,26 @@ export class Agent {
     readonly root: string,
     readonly memory: Memory,
     readonly config: Config,
+    readonly settings: SettingsStore,
   ) {
-    this.rules = compileGuardrails(ENGLISH_RULES).compiled
+    this.mode = settings.get().defaultMode
+  }
+
+  // active guardrail rules: all built-in ones minus those switched off in the settings
+  private get rules(): CompiledRule[] {
+    const s = this.settings.get()
+    if (!s.guardrails) return []
+    return compileGuardrails(ENGLISH_RULES.filter((r) => !s.disabledRules.includes(r.id))).compiled
   }
 
   get ruleCount(): number {
     return this.rules.length
+  }
+
+  // tools offered to the model (remember only with memory on)
+  private get tools() {
+    const memory = this.settings.get().memory
+    return TOOLS.filter((t) => memory || t.kind !== 'memory')
   }
 
   get allowedRules(): string[] {
@@ -93,7 +108,8 @@ export class Agent {
   }
 
   systemPrompt(): string {
-    const notes = this.memory.notes()
+    const set = this.settings.get()
+    const notes = set.memory ? this.memory.notes() : []
     const branch = gitBranch(this.cwd)
     return [
       'You are OpenCognit, a coding agent working in the user’s terminal, in their project.',
@@ -104,9 +120,9 @@ export class Agent {
       '- Use edit_file for changes and write_file only for new files. Run tests or builds when the project has them.',
       '- Every edit and shell command may need the user’s approval. If one is refused or blocked, do not try another way around it: say what you wanted and why.',
       '- Never put secrets into files that get committed.',
-      '- When you learn a lasting fact about this project (a convention, a decision, where something lives), save it with remember. Keep notes short.',
+      ...(set.memory ? ['- When you learn a lasting fact about this project (a convention, a decision, where something lives), save it with remember. Keep notes short.'] : []),
       '- Answer briefly and plainly. Say what you changed and what is left, without filler.',
-      ...projectInstructions(this.root),
+      ...(set.projectInstructions ? projectInstructions(this.root) : []),
       ...(notes.length ? ['', 'What you remember about this project:', ...notes.slice(-200).map((n) => `- ${n.text}`)] : []),
       ...(this.extraInstructions.trim() ? ['', this.extraInstructions.trim()] : []),
     ].join('\n')
@@ -122,7 +138,7 @@ export class Agent {
         const turn = await this.provider.send({
           system: this.systemPrompt(),
           messages: this.messages,
-          tools: TOOLS.map((t) => t.spec),
+          tools: this.tools.map((t) => t.spec),
           signal,
           onText: (delta) => hooks.onEvent({ type: 'text', delta }),
         })
@@ -164,14 +180,23 @@ export class Agent {
     // decide whether it may run
     if (tool.kind === 'bash') {
       const command = String(call.input.command ?? '')
-      const verdict = judgeCommand(command, this.rules, this.allowedRules)
+      const set = this.settings.get()
+      const rules = this.rules
+      const verdict = judgeCommand(command, rules, this.allowedRules)
       const unpacked = this.unpack(command)
+      const parts = unpacked.map((u) => u.command)
+      const denied = set.deny.find((p) => parts.some((c) => commandMatches(p, c)))
+      if (denied) {
+        const reason = `Blocked by your settings (deny “${denied}”).`
+        hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason, tool: call.name, input: call.input })
+        return result(`${reason} Do not try to work around it; tell the user what you wanted to do.`, true)
+      }
       if (verdict.blocked) {
         const reason = `Blocked by the guardrail “${verdict.blocked.rule.name}”: ${verdict.blocked.rule.message}`
         hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason, tool: call.name, input: call.input })
         return result(`${reason} Do not try to work around it; tell the user what you wanted to do.`, true)
       }
-      const findings = await commitSecrets(this.cwd, command)
+      const findings = set.secretScan ? await commitSecrets(this.cwd, command) : []
       if (findings.length) {
         const detail = findings.slice(0, 6).map((f) => `${f.file}  ${secretKindLabel(f.kind, 'en')}  ${f.excerpt}`)
         hooks.onEvent({ type: 'blocked', id: call.id, verb, target, reason: 'Secret scan stopped the commit.', detail, tool: call.name, input: call.input })
@@ -181,10 +206,12 @@ export class Agent {
         const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'guard', verb, target, command, rule: verdict.approval.rule, unpacked })
         if (answer === 'no') return this.refused(call, hooks, verb, target)
         if (answer === 'always') this.allowRule(verdict.approval.rule.id)
-      } else if (this.mode !== 'auto' && !this.allowBash) {
-        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'bash', verb, target, command, unpacked: unpacked.length > 1 ? unpacked : undefined })
+      } else if (this.mode !== 'auto' && !parts.every((c) => set.allow.some((p) => commandMatches(p, c)))) {
+        const allowPatterns = [...new Set(parts.filter((c) => !set.allow.some((p) => commandMatches(p, c))).map(patternFor))]
+        const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'bash', verb, target, command, unpacked: unpacked.length > 1 ? unpacked : undefined, allowPatterns })
         if (answer === 'no') return this.refused(call, hooks, verb, target)
-        if (answer === 'always') this.allowBash = true
+        // "always": these commands run without asking from now on, in this project
+        if (answer === 'always') for (const p of allowPatterns) this.settings.addTo('project', 'allow', p)
       }
     } else if (tool.kind === 'edit' && this.mode === 'ask') {
       const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'edit', verb, target, preview: this.preview(call) })
@@ -252,7 +279,7 @@ export class Agent {
             'Summarize our conversation so the work can continue from the summary alone: the goal, decisions made, files changed and why, commands that matter, and what is still open. Be concise. Do not call any tools.',
         },
       ],
-      tools: TOOLS.map((t) => t.spec),
+      tools: this.tools.map((t) => t.spec),
       onText: () => {},
     })
     const summary = turn.text.trim()
@@ -272,11 +299,12 @@ export class Agent {
 
   // Each part of a shell command as the guardrails see it
   private unpack(command: string): UnpackedCommand[] {
+    const rules = this.rules
     const { commands } = expandCommand(withoutHeredocs(command))
     // the outer `bash -c "…"` adds nothing once its inner commands are listed
     const shown = commands.length > 1 ? commands.filter((c) => !/^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c\b/.test(c)) : commands
     return shown.map((c) => {
-      const v = evaluateLine(c, this.rules, this.allowedRules)
+      const v = evaluateLine(c, rules, this.allowedRules)
       return v.blocked
         ? { command: c, verdict: 'blocked', rule: v.blocked.rule.name }
         : v.approval

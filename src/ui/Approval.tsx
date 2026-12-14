@@ -48,7 +48,16 @@ export function Approval({ req, width }: { req: ApprovalRequest; width: number }
       ) : null}
       <Box marginTop={1}>
         <Key k="y" label={req.kind === 'edit' ? 'yes' : 'once'} />
-        <Key k="a" label={req.kind === 'guard' ? 'always in this project' : req.kind === 'edit' ? 'allow edits this session' : 'allow commands this session'} />
+        <Key
+          k="a"
+          label={
+            req.kind === 'guard'
+              ? 'always in this project'
+              : req.kind === 'edit'
+                ? 'allow edits this session'
+                : `always allow ${(req.allowPatterns ?? []).map((p) => `“${p}”`).join(', ') || 'this'} here`
+          }
+        />
         <Key k="n" label="no" />
       </Box>
     </TitledBox>

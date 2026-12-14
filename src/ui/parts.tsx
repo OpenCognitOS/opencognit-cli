@@ -4,8 +4,8 @@ import type { DiffLine } from '../tools.js'
 import { C } from './theme.js'
 
 // Square box with an optional title set into the top border: ┌─ Title ───┐
-export function TitledBox({ title, color, width, children }: { title?: ReactNode; color: string; width: number; children: ReactNode }) {
-  const titleLen = typeof title === 'string' ? title.length : 0
+export function TitledBox({ title, titleWidth, color, width, children }: { title?: ReactNode; titleWidth?: number; color: string; width: number; children: ReactNode }) {
+  const titleLen = typeof title === 'string' ? title.length : (titleWidth ?? 0)
   return (
     <Box flexDirection="column" width={width}>
       {title ? (
