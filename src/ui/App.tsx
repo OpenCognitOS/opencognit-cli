@@ -22,12 +22,29 @@ type Item =
   | { id: number; kind: 'start' }
   | { id: number; kind: 'user'; text: string }
   | { id: number; kind: 'text'; text: string }
-  | { id: number; kind: 'tool'; verb: string; target: string; note?: string; diff?: DiffLine[] }
+  | { id: number; kind: 'tool'; verb: string; target: string; note?: string; diff?: DiffLine[]; ok: boolean }
+  | { id: number; kind: 'group'; text: string }
   | { id: number; kind: 'blocked'; verb: string; target: string; reason: string; detail?: string[] }
   | { id: number; kind: 'notice'; tone: 'info' | 'warn' | 'error'; text: string }
   | { id: number; kind: 'done'; seconds: number; tokens: number }
 
 type NewItem = Item extends infer T ? (T extends Item ? Omit<T, 'id'> : never) : never
+
+// Reading, listing, searching and loading skills are folded into one grey line, like other CLIs do
+const QUIET = new Set(['read_file', 'list_files', 'search', 'use_skill'])
+type Group = { read: number; list: number; search: number; skill: string[]; failed: number }
+const emptyGroup = (): Group => ({ read: 0, list: 0, search: 0, skill: [], failed: 0 })
+export function groupText(g: Group): string {
+  const n = (k: number, one: string, many: string): string => `${k} ${k === 1 ? one : many}`
+  const parts = [
+    g.read ? `read ${n(g.read, 'file', 'files')}` : '',
+    g.search ? `searched ${n(g.search, 'pattern', 'patterns')}` : '',
+    g.list ? `listed files${g.list > 1 ? ` ${g.list}×` : ''}` : '',
+    g.skill.length ? `loaded skill ${g.skill.join(', ')}` : '',
+  ].filter(Boolean)
+  const text = parts.join(', ')
+  return (text.charAt(0).toUpperCase() + text.slice(1)) + (g.failed ? ` (${g.failed} failed)` : '')
+}
 
 let nextId = 0
 const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
@@ -90,7 +107,16 @@ export function App({
   }, [columns])
   const [items, setItems] = useState<Item[]>([{ id: nextId++, kind: 'start' }])
   const [live, setLive] = useState('')
-  const [running, setRunning] = useState<{ verb: string; target: string } | null>(null)
+  const [running, setRunning] = useState<{ verb: string; target: string; tool: string } | null>(null)
+  const groupRef = useRef<Group>(emptyGroup())
+  const [group, setGroup] = useState<Group | null>(null)
+  const flushGroup = (): void => {
+    const g = groupRef.current
+    if (g.read + g.list + g.search + g.skill.length === 0) return
+    push({ kind: 'group', text: groupText(g) })
+    groupRef.current = emptyGroup()
+    setGroup(null)
+  }
   const [busy, setBusy] = useState(false)
   const [config, setConfig] = useState(false)
   // MCP servers connect in the background: redraw when one is ready
@@ -116,6 +142,7 @@ export function App({
 
   const onEvent = (e: AgentEvent): void => {
     if (e.type === 'text') {
+      if (!liveRef.current) flushGroup()
       liveRef.current += e.delta
       setLive(liveRef.current)
     } else if (e.type === 'text-end') {
@@ -123,14 +150,27 @@ export function App({
       liveRef.current = ''
       setLive('')
       if (text) push({ kind: 'text', text })
-    } else if (e.type === 'tool') setRunning({ verb: e.verb, target: e.target })
-    else if (e.type === 'tool-done') {
+    } else if (e.type === 'tool') {
+      if (!QUIET.has(e.tool)) flushGroup()
+      setRunning({ verb: e.verb, target: e.target, tool: e.tool })
+    } else if (e.type === 'tool-done') {
       setRunning((cur) => {
-        if (cur) push({ kind: 'tool', verb: cur.verb, target: cur.target, note: e.outcome.note, diff: e.outcome.diff })
+        if (cur && QUIET.has(cur.tool)) {
+          const g = groupRef.current
+          if (cur.tool === 'read_file') g.read++
+          else if (cur.tool === 'list_files') g.list++
+          else if (cur.tool === 'search') g.search++
+          else g.skill.push(cur.target)
+          if (e.outcome.isError) g.failed++
+          setGroup({ ...g })
+        } else if (cur) push({ kind: 'tool', verb: cur.verb, target: cur.target, note: e.outcome.note, diff: e.outcome.diff, ok: !e.outcome.isError })
         return null
       })
-    } else if (e.type === 'blocked') push({ kind: 'blocked', verb: e.verb, target: e.target, reason: e.reason, detail: e.detail })
-    else {
+    } else if (e.type === 'blocked') {
+      flushGroup()
+      push({ kind: 'blocked', verb: e.verb, target: e.target, reason: e.reason, detail: e.detail })
+    } else {
+      flushGroup()
       if (e.tone === 'error') failed.current = true
       push({ kind: 'notice', tone: e.tone, text: e.text })
     }
@@ -160,6 +200,7 @@ export function App({
       onEvent,
       ask: (req) => new Promise<Answer>((resolve) => setApproval({ req, resolve })),
     })
+    flushGroup()
     setBusy(false)
     setMode(agent.mode)
     save(agent)
@@ -417,6 +458,11 @@ export function App({
             <Markdown text={live} />
           </Box>
         ) : null}
+        {group ? (
+          <Box marginTop={1}>
+            <Text color={C.faint} wrap="truncate-end">{`  ${groupText(group)} …`}</Text>
+          </Box>
+        ) : null}
         {running ? (
           <Text>
             <Text color={C.gold}>{SPIN[tick % SPIN.length]} </Text>
@@ -566,14 +612,25 @@ function ItemView({ item, info, width }: { item: Item; info: StartInfo; width: n
     case 'text':
       return (
         <Box marginTop={1} width={width}>
-          <Markdown text={item.text} />
+          <Box width={2} flexShrink={0}>
+            <Text color={C.strong}>●</Text>
+          </Box>
+          <Box flexDirection="column" width={width - 2}>
+            <Markdown text={item.text} />
+          </Box>
+        </Box>
+      )
+    case 'group':
+      return (
+        <Box marginTop={1}>
+          <Text color={C.faint} wrap="truncate-end">{`  ${item.text}`}</Text>
         </Box>
       )
     case 'tool':
       return (
         <Box flexDirection="column">
           <Text wrap="truncate-end">
-            <Text color={C.gold}>● </Text>
+            <Text color={item.ok ? C.success : C.danger}>● </Text>
             <Text color={C.muted}>{item.verb.padEnd(11)}</Text>
             <Text color={C.text}>{item.target}</Text>
             {item.note ? (
@@ -614,8 +671,6 @@ function ItemView({ item, info, width }: { item: Item; info: StartInfo; width: n
       return (
         <Box marginTop={1}>
           <Text>
-            <Text color={C.success}>✓ </Text>
-            <Text color={C.strong}>Done</Text>
             <Text color={C.faint}>{`  ${item.seconds >= 60 ? `${Math.floor(item.seconds / 60)}m ${Math.round(item.seconds % 60)}s` : `${item.seconds.toFixed(1)}s`} · ${tokens(item.tokens)} tokens`}</Text>
           </Text>
         </Box>
