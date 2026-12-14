@@ -146,6 +146,8 @@ export function Setup({ width, onDone, onCancel }: { width: number; onDone: (spe
         <>
           <Text color={C.danger}>{`Could not list models: ${step.error}`}</Text>
           {step.provider === 'ollama' ? <Text color={C.muted}>Is Ollama running? Start it with `ollama serve`, or type a model name.</Text> : null}
+          {step.provider === 'lmstudio' ? <Text color={C.muted}>Is LM Studio’s server on? Start it under Developer → Start server (port 1234), or type a model name.</Text> : null}
+          {step.provider === 'llamacpp' ? <Text color={C.muted}>Is llama-server running? Start it with `llama-server -m model.gguf --jinja` (port 8080), or type a model name.</Text> : null}
           <Text>
             <Text color={C.goldBright}>{'model › '}</Text>
             <Text color={C.strong}>{text}</Text>

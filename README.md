@@ -76,7 +76,7 @@ To start for free:
 | **Google Gemini API** | free tier; Google may use free-tier prompts to improve its products |
 | **OpenRouter** | free models with a daily limit |
 | **Groq** | free tier, fast |
-| **Ollama** | runs on your machine, nothing leaves it |
+| **Ollama** · **LM Studio** · **llama.cpp** | run on your machine, nothing leaves it |
 
 Keys are saved only on your computer (`keys.json` in the config folder, readable only by you).
 Environment variables like `GEMINI_API_KEY` always win. Change provider or model any time with `/model`.
