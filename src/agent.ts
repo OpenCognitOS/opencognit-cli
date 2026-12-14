@@ -308,6 +308,11 @@ export class Agent {
         const kind = retryKind(err)
         if (signal.aborted || !kind || attempt >= 2) throw err
         if (streamed) hooks.onEvent({ type: 'text-end' })
+        // a rejected tool call: tell the model what was wrong, so the next try can fix it
+        if (kind === 'parse') {
+          const why = (err instanceof Error ? err.message : String(err)).replace(/^\d{3}:?\s*/, '').slice(0, 300)
+          this.messages.push({ role: 'user', content: `(Your last tool call was rejected by the provider: ${why}. Call the tool again with every required parameter, as valid JSON.)` })
+        }
         const wait = kind === 'rate' ? 10_000 * (attempt + 1) : 2_000 * (attempt + 1)
         hooks.onEvent({
           type: 'notice',
@@ -491,7 +496,7 @@ export function retryKind(err: unknown): 'rate' | 'net' | 'parse' | null {
   const status = (err as { status?: number }).status
   const message = err instanceof Error ? err.message : String(err)
   if (status === 429) return 'rate'
-  if (status === 400 && /could not be parsed|tool_use_failed|failed_generation|invalid tool call/i.test(message)) return 'parse'
+  if (status === 400 && /could not be parsed|tool_use_failed|failed_generation|invalid tool call|tool call validation failed|did not match schema/i.test(message)) return 'parse'
   if ((status !== undefined && status >= 500) || /connection error|ECONNRESET|socket hang up|terminated|fetch failed|ETIMEDOUT|network/i.test(message)) return 'net'
   return null
 }
