@@ -5,6 +5,8 @@ import { Agent, errorText, MODE_LABEL, MODES, type AgentEvent, type Answer, type
 import { COMMANDS } from '../commands.js'
 import { Sessions, type History } from '../sessions.js'
 import { commandMatches, type SettingsStore } from '../settings.js'
+import { contextBar } from '../context.js'
+import { skillDirs } from '../skills.js'
 import type { DiffLine } from '../tools.js'
 import { Approval } from './Approval.js'
 import { Markdown } from './markdown.js'
@@ -91,6 +93,9 @@ export function App({
   const [running, setRunning] = useState<{ verb: string; target: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [config, setConfig] = useState(false)
+  // MCP servers connect in the background: redraw when one is ready
+  const [, setMcpTick] = useState(0)
+  useEffect(() => agent?.mcp?.onChange(() => setMcpTick((n) => n + 1)), [agent])
   const [overlay, setOverlay] = useState<{ title: string; items: PickItem[]; empty: string; onPick: (id: string) => void } | null>(null)
   const session = useRef({ id: given?.id ?? Sessions.newId(), started: given?.started ?? new Date().toISOString(), title: given?.title ?? '' })
   const [approval, setApproval] = useState<{ req: ApprovalRequest; resolve: (a: Answer) => void } | null>(null)
@@ -198,6 +203,49 @@ export function App({
         agent.mode = next
         setMode(next)
         return info(`Now: ${MODE_LABEL[next]}. Guardrail matches always ask.`)
+      }
+      case '/context': {
+        if (!agent) return setSetup(true)
+        const est = (s: string): number => Math.round(s.length / 4)
+        const system = est(agent.systemPrompt())
+        const tools = est(JSON.stringify(agent.mcp?.tools() ?? [])) + 1500
+        const history = est(JSON.stringify(agent.messages))
+        const size = agent.contextWindow
+        const used = agent.context || system + tools + history
+        const row = (label: string, n: number): string => `${label.padEnd(26)} ${tokens(n).padStart(7)}${size ? `   ${((n / size) * 100).toFixed(1)} %` : ''}`
+        return info(
+          [
+            size ? `${contextBar(used, size, 20).filled}${contextBar(used, size, 20).empty}  ${contextBar(used, size).percent} % of ${tokens(size)} tokens` : `${tokens(used)} tokens (context window of ${agent.provider.model} unknown, set it in /config)`,
+            '',
+            row('instructions and memory', system),
+            row('tools (incl. MCP)', tools),
+            row('conversation', history),
+            '',
+            agent.context ? `Measured on the last request: ${tokens(agent.context)} tokens. Estimates above are rough (≈ 4 characters per token).` : 'Estimates (≈ 4 characters per token); the real count comes with the first answer.',
+            size ? 'Above 85 % the conversation is summarized automatically before the next task (or now with /compact).' : '',
+          ]
+            .filter((l, i, a) => l || a[i - 1])
+            .join('\n'),
+        )
+      }
+      case '/skills': {
+        const list = agent?.skills() ?? []
+        return info(
+          list.length
+            ? list.map((s) => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${s.description.slice(0, 90)}`).join('\n') + `\n\nThe agent loads a skill when a task matches. Folders searched:\n${skillDirs(agent?.root ?? process.cwd()).map((d) => '  ' + d.dir).join('\n')}`
+            : `No skills found. Put a folder with a SKILL.md into one of these:\n${skillDirs(agent?.root ?? process.cwd()).map((d) => '  ' + d.dir).join('\n')}`,
+        )
+      }
+      case '/mcp': {
+        const servers = [...(agent?.mcp?.servers.values() ?? [])]
+        const mark = { ready: '●', connecting: '◌', failed: '✕', off: '○' } as const
+        return info(
+          servers.length
+            ? servers
+                .map((s) => `${mark[s.status]} ${s.name.padEnd(22)} ${s.status === 'ready' ? (s.tools.length === 1 ? '1 tool' : `${s.tools.length} tools`) : s.status}${s.error ? `  ${s.error.slice(0, 120)}` : ''}   (${s.source})${s.status === 'ready' && s.tools.length ? '\n    ' + s.tools.map((t) => t.tool).join(', ').slice(0, 300) : ''}`)
+                .join('\n')
+            : 'No MCP servers configured.\n\nAdd them to .mcp.json in the project (same format as Claude Code) or to "mcpServers" in .opencognit/settings.json:\n  { "mcpServers": { "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"] } } }\nRemote servers: { "url": "https://…/mcp", "headers": { "Authorization": "Bearer …" } }',
+        )
       }
       case '/memory': {
         const list = agent?.memory.notes() ?? []
@@ -406,6 +454,10 @@ export function App({
                 if (agent) agent.mode = m
                 setMode(m)
               }}
+              onContextWindow={(n) => {
+                if (agent) agent.contextWindow = n ?? agent.contextWindow
+                setMeasured((x) => x + 1)
+              }}
               onClose={() => setConfig(false)}
             />
           </Box>
@@ -426,18 +478,37 @@ export function App({
             </Text>
           </Box>
           <Box flexShrink={1} marginLeft={2}>
-            <Text color={C.faint} wrap="truncate-start">
-              {model.name
-                ? width < 70
-                  ? `${tokens(agent?.context ?? 0)} context`
-                  : `${model.name} · ${tokens(agent?.context ?? 0)} context · ${tokens((agent?.usage.input ?? 0) + (agent?.usage.output ?? 0))} tokens`
-                : 'no model'}
-            </Text>
+            <StatusRight agent={agent} model={model.name} narrow={width < 70} />
           </Box>
         </Box>
       </Box>
       </Box>
     </Box>
+  )
+}
+
+// Right side of the status line: model, context bar (when the window is known), tokens
+function StatusRight({ agent, model, narrow }: { agent: Agent | null; model: string | null; narrow: boolean }) {
+  if (!model || !agent) return <Text color={C.faint}>no model</Text>
+  const size = agent.contextWindow
+  const used = agent.context
+  const total = agent.usage.input + agent.usage.output
+  if (!size)
+    return (
+      <Text color={C.faint} wrap="truncate-start">
+        {narrow ? `${tokens(used)} context` : `${model} · ${tokens(used)} context · ${tokens(total)} tokens`}
+      </Text>
+    )
+  const { filled, empty, percent } = contextBar(used, size)
+  const color = percent >= 85 ? C.danger : percent >= 65 ? C.warningText : C.gold
+  return (
+    <Text wrap="truncate-start">
+      {narrow ? null : <Text color={C.faint}>{`${model} · `}</Text>}
+      <Text color={color}>{filled}</Text>
+      <Text color="#3a3530">{empty}</Text>
+      <Text color={percent >= 65 ? color : C.muted}>{` ${percent}%`}</Text>
+      <Text color={C.faint}>{narrow ? '' : ` of ${tokens(size)} · ${tokens(total)} tokens`}</Text>
+    </Text>
   )
 }
 

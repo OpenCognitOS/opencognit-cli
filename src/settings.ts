@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadConfig, saveConfig } from './config.js'
+import type { McpServerConfig } from './mcp.js'
 
 export type ModeSetting = 'ask' | 'edits' | 'auto'
 
@@ -18,6 +19,12 @@ export interface Settings {
   allow: string[]
   // shell commands that are always refused
   deny: string[]
+  // offer skills (SKILL.md folders) to the agent
+  skills: boolean
+  // MCP servers by name (project entries win over the user's)
+  mcpServers: Record<string, McpServerConfig>
+  // context window in tokens when the model's is unknown or should be overridden
+  contextWindow?: number
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -29,6 +36,8 @@ export const DEFAULT_SETTINGS: Settings = {
   projectInstructions: true,
   allow: [],
   deny: [],
+  skills: true,
+  mcpServers: {},
 }
 
 export type Scope = 'user' | 'project'
@@ -50,6 +59,7 @@ const LISTS = ['disabledRules', 'allow', 'deny'] as const
 export function mergeSettings(user: Partial<Settings>, project: Partial<Settings>): Settings {
   const out = { ...DEFAULT_SETTINGS, ...user, ...project } as Settings
   for (const k of LISTS) out[k] = [...new Set([...(user[k] ?? []), ...(project[k] ?? [])])]
+  out.mcpServers = { ...user.mcpServers, ...project.mcpServers }
   return out
 }
 

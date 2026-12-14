@@ -1,6 +1,6 @@
 import { Box, Text, useInput } from 'ink'
 import { useState } from 'react'
-import { keyFor, PRESETS, saveKey } from '../config.js'
+import { keyFor, loadConfig, PRESETS, saveConfig, saveKey } from '../config.js'
 import { listModels, type ModelEntry } from '../providers/models.js'
 import { TitledBox } from './parts.js'
 import { C } from './theme.js'
@@ -80,6 +80,13 @@ export function Setup({ width, onDone, onCancel }: { width: number; onDone: (spe
   const finish = (provider: string, key: string | undefined, model: string): void => {
     const preset = PRESETS[provider]
     if (key && preset.keyEnv && process.env[preset.keyEnv] !== key) saveKey(provider, key)
+    // remember the context window the provider reported, for the context bar
+    const size = step.kind === 'models' ? step.models?.find((m) => m.id === model)?.context : undefined
+    if (size) {
+      const config = loadConfig()
+      config.contextWindows = { ...config.contextWindows, [`${provider}/${model}`]: size }
+      saveConfig(config)
+    }
     onDone(`${provider}/${model}`)
   }
 

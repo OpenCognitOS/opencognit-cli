@@ -44,10 +44,17 @@ Type `/` in the session for the command menu:
 | `/undo` | put back the files the agent changed in its last task |
 | `/diff` · `/review` · `/commit` | see, review and commit the changes (secret scan included) |
 | `/compact` | summarize the conversation to free up context |
+| `/context` | how full the context window is and what fills it (bar in the status line, auto-summary above 85 %) |
+| `/skills` · `/mcp` | skills (SKILL.md folders) and MCP servers the agent can use |
 | `/memory` · `/forget` | what it remembers, remove a note |
 | `/rules` · `/cost` · `/clear` · `/help` · `/exit` | |
 
 Keys: `↑↓` earlier prompts · `\` + `Enter` new line · `Esc` interrupt · `Ctrl+C` twice to quit.
+
+## Skills and MCP
+
+- **Skills**: folders with a `SKILL.md` in `.opencognit/skills/`, `.agents/skills/` or `.claude/skills/` (project) and the same under your home folder. The agent sees only the descriptions and loads a skill when a task matches.
+- **MCP servers**: in `.mcp.json` (same format as Claude Code) or under `"mcpServers"` in `.opencognit/settings.json`. Local servers (`command`, `args`, `env`) and remote ones (`url`, `headers`). Each use asks first unless allowed; apps can hand over their servers over ACP.
 
 ## Approval modes
 

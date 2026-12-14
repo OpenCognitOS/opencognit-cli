@@ -11,6 +11,8 @@ import { createProvider } from './providers/index.js'
 import { History, Sessions } from './sessions.js'
 import { SettingsStore } from './settings.js'
 import { runAcp } from './acp.js'
+import { knownContextWindow } from './context.js'
+import { McpHub, readMcpJson, type McpServerConfig } from './mcp.js'
 import { App } from './ui/App.js'
 import type { StartInfo } from './ui/StartBox.js'
 
@@ -76,6 +78,14 @@ function parse(argv: string[]): Args {
 // The OpenCognit app gives every terminal it starts its own session variables
 export const insideOpenCognit = (): boolean => Boolean(process.env.OPENCOGNIT_SESSION_ID || process.env.OPENCOGNIT_CLI || process.env.OPENCOGNIT_GUARD)
 
+// MCP servers for a project: Claude Code's .mcp.json, then the settings (project entries win)
+export function mcpConfigs(root: string, settings: SettingsStore): Record<string, { config: McpServerConfig; source: string }> {
+  const out: Record<string, { config: McpServerConfig; source: string }> = {}
+  for (const [name, config] of Object.entries(readMcpJson(root))) out[name] = { config, source: '.mcp.json' }
+  for (const [name, config] of Object.entries(settings.get().mcpServers)) out[name] = { config, source: 'settings' }
+  return out
+}
+
 const home = (p: string): string => (p.startsWith(os.homedir()) ? '~' + p.slice(os.homedir().length) : p)
 
 async function main(): Promise<void> {
@@ -84,6 +94,9 @@ async function main(): Promise<void> {
   if (args.version) return void console.log(VERSION)
 
   const config = loadConfig()
+  // context window: setting, then what the provider reported, then the known table
+  const windowFor = (spec: string, model: string, settings: SettingsStore): number | null =>
+    settings.get().contextWindow ?? config.contextWindows?.[spec] ?? knownContextWindow(model)
   let extra = ''
   if (args.appendFile) {
     try {
@@ -100,13 +113,19 @@ async function main(): Promise<void> {
       output: process.stdout,
       version: VERSION,
       sessionsFor: (dir) => new Sessions(projectRoot(dir)),
-      createAgent: (dir, model) => {
+      createAgent: async (dir, model, servers) => {
         const choice = resolveModel(config, model ?? args.model)
         if ('error' in choice && !process.env.OPENCOGNIT_MOCK)
           return { error: `${choice.error} Open \`opencognit\` in a terminal once to pick a provider and key.` }
         const r = projectRoot(dir)
-        const a = new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), dir, r, new Memory(r), config, new SettingsStore(r))
+        const picked = choice as Exclude<typeof choice, { error: string }>
+        const store = new SettingsStore(r)
+        const a = new Agent(createProvider(picked), dir, r, new Memory(r), config, store)
         a.extraInstructions = extra
+        a.contextWindow = picked.model ? windowFor(`${picked.provider}/${picked.model}`, picked.model, store) : null
+        // servers from the settings plus those the app hands over (its own tools among them)
+        a.mcp = new McpHub(dir, VERSION)
+        await a.mcp.start({ ...mcpConfigs(r, store), ...servers })
         return a
       },
     })
@@ -119,7 +138,13 @@ async function main(): Promise<void> {
   const settings = new SettingsStore(root)
   const choice = resolveModel(config, args.model)
   const agent = 'error' in choice && !process.env.OPENCOGNIT_MOCK ? null : new Agent(createProvider(choice as Exclude<typeof choice, { error: string }>), cwd, root, memory, config, settings)
-  if (agent) agent.extraInstructions = extra
+  const hub = new McpHub(cwd, VERSION)
+  void hub.start(mcpConfigs(root, settings))
+  if (agent) {
+    agent.extraInstructions = extra
+    agent.mcp = hub
+    agent.contextWindow = 'error' in choice ? (settings.get().contextWindow ?? null) : windowFor(`${choice.provider}/${choice.model}`, choice.model, settings)
+  }
   // the app starts each terminal with its own session id (--session-id) and resumes it (--resume)
   const sessions = new Sessions(root)
   const wanted = args.resume ?? args.sessionId
@@ -150,6 +175,7 @@ async function main(): Promise<void> {
       // without the interface nobody can answer: guardrail approvals are refused, the rest follows --yes
       ask: async (req): Promise<Answer> => (args.yes && req.kind !== 'guard' ? 'once' : 'no'),
     })
+    await hub.close()
     process.exit(failed ? 1 : 0)
   }
 
@@ -177,6 +203,8 @@ async function main(): Promise<void> {
     saveConfig(config)
     const fresh = new Agent(createProvider(next), cwd, root, memory, config, settings)
     fresh.extraInstructions = extra
+    fresh.mcp = hub
+    fresh.contextWindow = windowFor(spec, next.model, settings)
     if (previous) {
       fresh.messages = previous.messages
       fresh.mode = previous.mode
@@ -185,6 +213,7 @@ async function main(): Promise<void> {
   }
   const app = render(<App initialAgent={agent} info={info} connect={connect} sessions={sessions} history={new History()} settings={settings} session={wanted ? { id: wanted, started: resumed?.started, title: resumed?.title, turns: resumed?.messages.filter((m) => m.role === 'user').length ?? 0 } : undefined} firstPrompt={args.prompt || undefined} />, { exitOnCtrlC: false })
   await app.waitUntilExit()
+  await hub.close()
 }
 
 main().catch((err) => {

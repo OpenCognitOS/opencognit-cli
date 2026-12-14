@@ -28,6 +28,7 @@ export function Config({
   model,
   onModel,
   onMode,
+  onContextWindow,
   onClose,
 }: {
   store: SettingsStore
@@ -35,6 +36,7 @@ export function Config({
   model: string
   onModel: () => void
   onMode: (m: Mode) => void
+  onContextWindow: (n: number | null) => void
   onClose: () => void
 }) {
   const [view, setView] = useState<View>('main')
@@ -48,7 +50,7 @@ export function Config({
     const o = store.origin(k)
     return o === 'default' ? 'default' : o
   }
-  const toggle = (k: 'guardrails' | 'secretScan' | 'memory' | 'projectInstructions') => (): void => {
+  const toggle = (k: 'guardrails' | 'secretScan' | 'memory' | 'projectInstructions' | 'skills') => (): void => {
     store.set(scope, k, !s[k])
     refresh()
   }
@@ -68,10 +70,24 @@ export function Config({
         refresh()
       },
     },
+    {
+      key: 'contextWindow',
+      label: 'Context window',
+      value: s.contextWindow ? `${s.contextWindow >= 1_000_000 ? `${s.contextWindow / 1_000_000}M` : `${Math.round(s.contextWindow / 1000)}k`} tokens` : 'from the model',
+      origin: origin('contextWindow'),
+      act: (dir) => {
+        const steps = [undefined, 32_000, 64_000, 128_000, 200_000, 400_000, 1_000_000]
+        const next = steps[(steps.indexOf(s.contextWindow) + dir + steps.length) % steps.length]
+        store.set(scope, 'contextWindow', next)
+        onContextWindow(next ?? null)
+        refresh()
+      },
+    },
     { key: 'guardrails', label: 'Guardrails', value: onOff(s.guardrails), on: s.guardrails, origin: origin('guardrails'), act: toggle('guardrails') },
     { key: 'rules', label: 'Guardrail rules', value: `${RULES.length - s.disabledRules.length} of ${RULES.length} on`, act: () => (setView('rules'), setI(0)), sub: true },
     { key: 'secretScan', label: 'Secret scan before commits', value: onOff(s.secretScan), on: s.secretScan, origin: origin('secretScan'), act: toggle('secretScan') },
     { key: 'memory', label: 'Project memory', value: onOff(s.memory), on: s.memory, origin: origin('memory'), act: toggle('memory') },
+    { key: 'skills', label: 'Skills (SKILL.md folders)', value: onOff(s.skills), on: s.skills, origin: origin('skills'), act: toggle('skills') },
     { key: 'instructions', label: 'Read AGENTS.md / CLAUDE.md', value: onOff(s.projectInstructions), on: s.projectInstructions, origin: origin('projectInstructions'), act: toggle('projectInstructions') },
     { key: 'allow', label: 'Commands that never ask', value: String(s.allow.length), act: () => (setView('allow'), setI(0), setText('')), sub: true },
     { key: 'deny', label: 'Commands that are always refused', value: String(s.deny.length), act: () => (setView('deny'), setI(0), setText('')), sub: true },

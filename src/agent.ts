@@ -10,7 +10,9 @@ import { judgeCommand } from './guard/judge.js'
 import { secretKindLabel, type SecretFinding } from './guard/secret-scan.js'
 import { gitBranch, type Memory } from './memory.js'
 import type { Message, Provider, ToolCall, ToolResult, Usage } from './providers/types.js'
-import { editDiff, rel, toolByName, TOOLS, type DiffLine, type ToolOutcome } from './tools.js'
+import { editDiff, rel, toolByName, TOOLS, type DiffLine, type Tool, type ToolOutcome } from './tools.js'
+import type { McpHub } from './mcp.js'
+import { findSkills, loadSkill, type Skill } from './skills.js'
 
 export type Mode = 'ask' | 'edits' | 'auto'
 export const MODES: Mode[] = ['ask', 'edits', 'auto']
@@ -29,7 +31,7 @@ export interface ApprovalRequest {
   id: string
   tool: string
   input: Record<string, unknown>
-  kind: 'edit' | 'bash' | 'guard'
+  kind: 'edit' | 'bash' | 'guard' | 'mcp'
   verb: string
   target: string
   command?: string
@@ -61,6 +63,9 @@ export class Agent {
   // input tokens of the last request: how full the context is
   context = 0
   mode: Mode = 'ask'
+  // tokens the model can hold (null = unknown); above 85 % the conversation is summarized first
+  contextWindow: number | null = null
+  mcp: McpHub | null = null
   private controller: AbortController | null = null
   // file contents before the agent changed them, one frame per prompt (for /undo)
   private checkpoints: Map<string, string | null>[] = []
@@ -89,10 +94,22 @@ export class Agent {
     return this.rules.length
   }
 
-  // tools offered to the model (remember only with memory on)
-  private get tools() {
+  skills(): Skill[] {
+    return this.settings.get().skills ? findSkills(this.root) : []
+  }
+
+  // tools offered to the model: built-in (remember only with memory on), use_skill, MCP tools
+  private toolSpecs(skills: Skill[]): Tool['spec'][] {
     const memory = this.settings.get().memory
-    return TOOLS.filter((t) => memory || t.kind !== 'memory')
+    const specs = TOOLS.filter((t) => memory || t.kind !== 'memory').map((t) => t.spec)
+    if (skills.length)
+      specs.push({
+        name: 'use_skill',
+        description: 'Load the full instructions of one of the skills listed in the system prompt. Do this before working on a task the skill covers.',
+        parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+      })
+    for (const t of this.mcp?.tools() ?? []) specs.push({ name: t.fullName, description: `[${t.server}] ${t.description}`, parameters: t.schema })
+    return specs
   }
 
   get allowedRules(): string[] {
@@ -123,6 +140,7 @@ export class Agent {
       ...(set.memory ? ['- When you learn a lasting fact about this project (a convention, a decision, where something lives), save it with remember. Keep notes short.'] : []),
       '- Answer briefly and plainly. Say what you changed and what is left, without filler.',
       ...(set.projectInstructions ? projectInstructions(this.root) : []),
+      ...skillLines(this.skills()),
       ...(notes.length ? ['', 'What you remember about this project:', ...notes.slice(-200).map((n) => `- ${n.text}`)] : []),
       ...(this.extraInstructions.trim() ? ['', this.extraInstructions.trim()] : []),
     ].join('\n')
@@ -132,13 +150,22 @@ export class Agent {
     this.controller = new AbortController()
     const signal = this.controller.signal
     this.checkpoints.push(new Map())
+    // nearly full: summarize first, so the answer does not hit the limit halfway
+    if (this.contextWindow && this.context > this.contextWindow * 0.85 && this.messages.length > 2) {
+      hooks.onEvent({ type: 'notice', tone: 'info', text: `Context ${Math.round((this.context / this.contextWindow) * 100)} % full, summarizing the conversation first …` })
+      try {
+        await this.compact()
+      } catch (err) {
+        hooks.onEvent({ type: 'notice', tone: 'warn', text: `Could not summarize: ${errorText(err)}` })
+      }
+    }
     this.messages.push({ role: 'user', content: prompt })
     try {
       for (let step = 0; step < 80; step++) {
         const turn = await this.provider.send({
           system: this.systemPrompt(),
           messages: this.messages,
-          tools: this.tools.map((t) => t.spec),
+          tools: this.toolSpecs(this.skills()),
           signal,
           onText: (delta) => hooks.onEvent({ type: 'text', delta }),
         })
@@ -172,6 +199,8 @@ export class Agent {
   private async handle(call: ToolCall, hooks: AgentHooks, signal: AbortSignal): Promise<ToolResult> {
     const tool = toolByName(call.name)
     const result = (content: string, isError = false): ToolResult => ({ id: call.id, name: call.name, content, isError })
+    if (call.name === 'use_skill') return this.useSkill(call, hooks)
+    if (call.name.startsWith('mcp__')) return this.useMcp(call, hooks, signal)
     if (!tool) return result(`Unknown tool ${call.name}.`, true)
     if ('_invalid' in call.input) return result('The tool arguments were not valid JSON.', true)
     const [verb, rawTarget] = tool.describe(call.input)
@@ -231,6 +260,46 @@ export class Agent {
     return result(outcome.content, outcome.isError)
   }
 
+  private useSkill(call: ToolCall, hooks: AgentHooks): ToolResult {
+    const name = String(call.input.name ?? '')
+    const skill = this.skills().find((s) => s.name === name)
+    hooks.onEvent({ type: 'tool', id: call.id, verb: 'Skill', target: name, tool: call.name, input: call.input })
+    if (!skill) {
+      const outcome = { content: `No skill named “${name}”. Available: ${this.skills().map((s) => s.name).join(', ') || 'none'}`, isError: true, note: 'not found' }
+      hooks.onEvent({ type: 'tool-done', id: call.id, outcome })
+      return { id: call.id, name: call.name, content: outcome.content, isError: true }
+    }
+    const content = loadSkill(skill)
+    hooks.onEvent({ type: 'tool-done', id: call.id, outcome: { content, note: 'loaded' } })
+    return { id: call.id, name: call.name, content }
+  }
+
+  private async useMcp(call: ToolCall, hooks: AgentHooks, signal: AbortSignal): Promise<ToolResult> {
+    const tool = this.mcp?.find(call.name)
+    const result = (content: string, isError = false): ToolResult => ({ id: call.id, name: call.name, content, isError })
+    if (!tool) return result(`MCP tool ${call.name} is not available (server not connected).`, true)
+    const verb = tool.server
+    const target = tool.tool
+    const set = this.settings.get()
+    // the app's own tools (team, report …) and tools allowed in the settings run without asking
+    const trusted = tool.server === 'opencognit' || set.allow.some((p) => p === tool.fullName || p === `mcp__${tool.server}`)
+    if (this.mode !== 'auto' && !trusted) {
+      const answer = await hooks.ask({ id: call.id, tool: call.name, input: call.input, kind: 'mcp', verb, target })
+      if (answer === 'no') return this.refused(call, hooks, verb, target)
+      if (answer === 'always') this.settings.addTo('project', 'allow', tool.fullName)
+    }
+    hooks.onEvent({ type: 'tool', id: call.id, verb, target, tool: call.name, input: call.input })
+    let outcome: ToolOutcome
+    try {
+      const r = await this.mcp!.call(tool, call.input, signal)
+      outcome = { content: r.text, isError: r.isError, note: r.isError ? 'failed' : `${r.text.split('\n').length} lines` }
+    } catch (err) {
+      outcome = { content: errorText(err), isError: true, note: 'failed' }
+    }
+    hooks.onEvent({ type: 'tool-done', id: call.id, outcome })
+    return result(outcome.content, outcome.isError)
+  }
+
   private checkpoint(file: string): void {
     const frame = this.checkpoints.at(-1)
     const full = path.resolve(this.cwd, file)
@@ -279,7 +348,7 @@ export class Agent {
             'Summarize our conversation so the work can continue from the summary alone: the goal, decisions made, files changed and why, commands that matter, and what is still open. Be concise. Do not call any tools.',
         },
       ],
-      tools: this.tools.map((t) => t.spec),
+      tools: this.toolSpecs(this.skills()),
       onText: () => {},
     })
     const summary = turn.text.trim()
@@ -331,6 +400,15 @@ export class Agent {
     this.config.allowedRules = allowed
     saveConfig(this.config)
   }
+}
+
+function skillLines(skills: Skill[]): string[] {
+  if (!skills.length) return []
+  return [
+    '',
+    'Skills you can load with use_skill when a task matches (only the description is shown here):',
+    ...skills.map((s) => `- ${s.name}: ${s.description || '(no description)'}`),
+  ]
 }
 
 // The project's own instructions for agents (AGENTS.md, CLAUDE.md), like other CLIs read them

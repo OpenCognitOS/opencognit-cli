@@ -5,6 +5,7 @@ import readline from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { Agent, AgentEvent, Answer, ApprovalRequest } from './agent.js'
 import { Sessions } from './sessions.js'
+import type { McpServerConfig } from './mcp.js'
 
 export const ACP_PROTOCOL_VERSION = 1
 
@@ -15,7 +16,8 @@ export interface AcpOptions {
   output: Writable
   version: string
   // a fresh agent for a working folder, optionally with a model ("provider/model")
-  createAgent: (cwd: string, model?: string) => Agent | { error: string }
+  // servers: MCP servers the client hands over (ACP session/new and session/load)
+  createAgent: (cwd: string, model?: string, servers?: Record<string, { config: McpServerConfig; source: string }>) => Agent | { error: string } | Promise<Agent | { error: string }>
   sessionsFor: (cwd: string) => Sessions
 }
 
@@ -71,8 +73,24 @@ export function runAcp(opts: AcpOptions): Promise<void> {
       send({ id, method, params })
     })
 
-  const open = (cwd: string, id: string, existing?: { started: string; title: string }, model?: string): Open | { error: string } => {
-    const agent = opts.createAgent(cwd, model)
+  // ACP lists servers as [{ name, command, args, env: [{ name, value }] }] or { type: 'http', url, headers }
+  const acpServers = (list: unknown): Record<string, { config: McpServerConfig; source: string }> => {
+    const out: Record<string, { config: McpServerConfig; source: string }> = {}
+    const pairs = (v: unknown): Record<string, string> =>
+      Object.fromEntries((Array.isArray(v) ? (v as { name: string; value: string }[]) : []).map((x) => [String(x.name), String(x.value)]))
+    for (const s of Array.isArray(list) ? (list as Json[]) : []) {
+      const name = String(s.name ?? '')
+      if (!name) continue
+      out[name] = {
+        source: 'app',
+        config: typeof s.url === 'string' ? { url: s.url, headers: pairs(s.headers) } : { command: String(s.command ?? ''), args: (s.args as string[]) ?? [], env: pairs(s.env) },
+      }
+    }
+    return out
+  }
+
+  const open = async (cwd: string, id: string, existing?: { started: string; title: string }, model?: string, servers?: unknown): Promise<Open | { error: string }> => {
+    const agent = await opts.createAgent(cwd, model, acpServers(servers))
     if ('error' in agent) return agent
     return { agent, sessions: opts.sessionsFor(cwd), meta: { id, started: existing?.started ?? new Date().toISOString(), title: existing?.title ?? '' } }
   }
@@ -205,7 +223,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
         return {}
       case 'session/new': {
         const id = Sessions.newId()
-        const o = open(String(params.cwd ?? process.cwd()), id)
+        const o = await open(String(params.cwd ?? process.cwd()), id, undefined, undefined, params.mcpServers)
         if ('error' in o) throw Object.assign(new Error(o.error), { code: -32000 })
         sessions.set(id, o)
         return { sessionId: id, models: models(o) }
@@ -214,7 +232,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
         const id = String(params.sessionId ?? '')
         const cwd = String(params.cwd ?? process.cwd())
         const stored = opts.sessionsFor(cwd).load(id)
-        const o = open(cwd, id, stored ?? undefined)
+        const o = await open(cwd, id, stored ?? undefined, undefined, params.mcpServers)
         if ('error' in o) throw Object.assign(new Error(o.error), { code: -32000 })
         if (stored) {
           o.agent.messages = stored.messages
@@ -238,9 +256,12 @@ export function runAcp(opts: AcpOptions): Promise<void> {
         const id = String(params.sessionId ?? '')
         const o = sessions.get(id)
         if (!o) throw Object.assign(new Error(`Unknown session ${id}`), { code: -32602 })
-        const next = open(o.agent.cwd, id, o.meta, String(params.modelId ?? ''))
+        const next = await open(o.agent.cwd, id, o.meta, String(params.modelId ?? ''))
         if ('error' in next) throw Object.assign(new Error(next.error), { code: -32000 })
         next.agent.messages = o.agent.messages
+        // keep the connected MCP servers (the app's among them)
+        void next.agent.mcp?.close()
+        next.agent.mcp = o.agent.mcp
         sessions.set(id, next)
         return {}
       }

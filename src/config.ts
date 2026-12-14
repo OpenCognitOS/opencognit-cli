@@ -95,6 +95,8 @@ export interface Config {
   providers?: Record<string, ProviderPreset>
   // guardrail rules the user allowed for good, per project root
   allowedRules?: Record<string, string[]>
+  // context window per "provider/model", as the provider reported it in the model list
+  contextWindows?: Record<string, number>
   // user-wide settings (see settings.ts)
   settings?: Partial<import('./settings.js').Settings>
 }

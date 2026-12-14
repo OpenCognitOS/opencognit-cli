@@ -13,7 +13,20 @@ export function Approval({ req, width }: { req: ApprovalRequest; width: number }
   const pad = Math.min(40, Math.max(...(req.unpacked ?? []).map((u) => u.command.length), 0) + 3)
   return (
     <TitledBox title="Approval needed" color={C.warning} width={width}>
-      {req.kind === 'edit' ? (
+      {req.kind === 'mcp' ? (
+        <Box flexDirection="column">
+          <Text>
+            <Text color={C.muted}>Use </Text>
+            <Text color={C.strong} bold>
+              {req.target}
+            </Text>
+            <Text color={C.muted}>{` from MCP server ${req.verb}?`}</Text>
+          </Text>
+          <Text color={C.faint} wrap="truncate-end">
+            {JSON.stringify(req.input).slice(0, 400)}
+          </Text>
+        </Box>
+      ) : req.kind === 'edit' ? (
         <Text>
           <Text color={C.muted}>{`${req.verb} `}</Text>
           <Text color={C.strong} bold>
@@ -53,7 +66,9 @@ export function Approval({ req, width }: { req: ApprovalRequest; width: number }
           label={
             req.kind === 'guard'
               ? 'always in this project'
-              : req.kind === 'edit'
+              : req.kind === 'mcp'
+                ? `always allow ${req.target} here`
+                : req.kind === 'edit'
                 ? 'allow edits this session'
                 : `always allow ${(req.allowPatterns ?? []).map((p) => `“${p}”`).join(', ') || 'this'} here`
           }
