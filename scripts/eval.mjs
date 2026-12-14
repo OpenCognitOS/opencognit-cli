@@ -110,9 +110,9 @@ for (const model of models) {
     }
     const ok = verdict === true
     // an overloaded or rate-limited provider says nothing about the CLI: skipped, not failed
-    const skipped = !ok && /Rate limit reached|429/.test(r.stderr ?? '')
+    const skipped = !ok && /Rate limit reached|429|wants payment|402/.test(r.stderr ?? '')
     results.push({ model, task: name, ok, skipped, reason: ok ? '' : verdict, seconds, exit: r.status, stderr: (r.stderr ?? '').slice(-600) })
-    console.log(`${ok ? 'PASS' : skipped ? 'SKIP' : 'FAIL'}  ${model.padEnd(40)} ${name.padEnd(18)} ${seconds.toFixed(1).padStart(6)}s  ${ok ? '' : skipped ? 'provider busy (429)' : verdict}`)
+    console.log(`${ok ? 'PASS' : skipped ? 'SKIP' : 'FAIL'}  ${model.padEnd(40)} ${name.padEnd(18)} ${seconds.toFixed(1).padStart(6)}s  ${ok ? '' : skipped ? (/402|payment/.test(r.stderr ?? '') ? 'no credits on this key (402)' : 'provider busy (429)') : verdict}`)
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
@@ -125,5 +125,5 @@ fs.writeFileSync(file, JSON.stringify({ date: new Date().toISOString(), results 
 const passed = results.filter((r) => r.ok).length
 const skipped = results.filter((r) => r.skipped).length
 const counted = results.length - skipped
-console.log(`\n${passed}/${counted} passed${skipped ? ` · ${skipped} skipped (provider busy)` : ''} · ${path.relative(ROOT, file)}`)
+console.log(`\n${passed}/${counted} passed${skipped ? ` · ${skipped} skipped (provider busy or no credits)` : ''} · ${path.relative(ROOT, file)}`)
 process.exit(passed === counted ? 0 : 1)
