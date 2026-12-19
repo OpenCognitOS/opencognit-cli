@@ -3,9 +3,11 @@
 // they show the conversation, and every approval goes back to them as session/request_permission.
 import readline from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
-import type { Agent, AgentEvent, Answer, ApprovalRequest } from './agent.js'
+import { MODE_LABEL, MODE_NAME, MODES, withoutPlanNote, type Agent, type AgentEvent, type Answer, type ApprovalRequest, type Mode } from './agent.js'
 import { Sessions } from './sessions.js'
 import type { McpServerConfig } from './mcp.js'
+import type { ImagePart } from './providers/types.js'
+import { expandCommand, findCommands } from './custom-commands.js'
 
 export const ACP_PROTOCOL_VERSION = 1
 
@@ -31,6 +33,10 @@ const TOOL_KIND: Record<string, string> = {
   write_file: 'edit',
   bash: 'execute',
   remember: 'other',
+  web_fetch: 'fetch',
+  todo_write: 'think',
+  exit_plan_mode: 'think',
+  task: 'think',
 }
 
 interface Open {
@@ -48,6 +54,12 @@ function diffContent(tool: string, input: Json): Json[] | undefined {
   if (tool === 'write_file') return [{ type: 'diff', path, oldText: null, newText: String(input.content ?? '') }]
   return undefined
 }
+
+// Pictures the client sent with the prompt (promptCapabilities.image)
+const promptImages = (blocks: unknown): ImagePart[] =>
+  (Array.isArray(blocks) ? (blocks as Json[]) : [])
+    .filter((b) => b.type === 'image' && typeof b.data === 'string' && typeof b.mimeType === 'string')
+    .map((b) => ({ mediaType: String(b.mimeType), data: String(b.data) }))
 
 const promptText = (blocks: unknown): string =>
   (Array.isArray(blocks) ? (blocks as Json[]) : [])
@@ -118,7 +130,41 @@ export function runAcp(opts: AcpOptions): Promise<void> {
     }
   }
 
-  const prompt = async (sessionId: string, o: Open, text: string): Promise<Json> => {
+  // The plan as Markdown; "always" starts with edits allowed, "once" asks before each edit
+  const askPlan = async (sessionId: string, req: ApprovalRequest): Promise<Answer> => {
+    const content = [{ type: 'content', content: { type: 'text', text: req.plan ?? '' } }]
+    notify(sessionId, { sessionUpdate: 'tool_call', toolCallId: req.id, title: 'Plan ready', kind: 'think', status: 'pending', rawInput: req.input, content })
+    const result = (await request('session/request_permission', {
+      sessionId,
+      toolCall: { toolCallId: req.id, title: 'Plan ready', kind: 'think', status: 'pending', rawInput: req.input, content },
+      options: [
+        { optionId: 'allow_always', name: 'Start, edits allowed', kind: 'allow_always' },
+        { optionId: 'allow_once', name: 'Start, ask before edits', kind: 'allow_once' },
+        { optionId: 'reject_once', name: 'Keep planning', kind: 'reject_once' },
+      ],
+    })) as { outcome?: { outcome?: string; optionId?: string } } | undefined
+    const chosen = result?.outcome?.outcome === 'selected' ? result.outcome.optionId : undefined
+    const answer: Answer = chosen === 'allow_always' ? 'always' : chosen === 'allow_once' ? 'once' : 'no'
+    notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: req.id, status: answer === 'no' ? 'failed' : 'completed' })
+    return answer
+  }
+
+  // the user's own slash commands, so the client can offer them
+  const announceCommands = (sessionId: string, o: Open): void => {
+    const list = findCommands(o.agent.root)
+    if (!list.length) return
+    notify(sessionId, {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: list.map((c) => ({ name: c.name.slice(1), description: c.description, ...(c.args ? { input: { hint: c.args } } : {}) })),
+    })
+  }
+
+  const modes = (o: Open): Json => ({
+    currentModeId: o.agent.mode,
+    availableModes: MODES.map((m) => ({ id: m, name: MODE_NAME[m], description: MODE_LABEL[m] })),
+  })
+
+  const prompt = async (sessionId: string, o: Open, text: string, images: ImagePart[] = []): Promise<Json> => {
     if (!o.meta.title) o.meta.title = text.slice(0, 80)
     const announced = new Set<string>()
     const inputs = new Map<string, { tool: string; input: Json }>()
@@ -177,6 +223,13 @@ export function runAcp(opts: AcpOptions): Promise<void> {
             rawOutput: [e.reason, ...(e.detail ?? [])].join('\n'),
             content: [{ type: 'content', content: { type: 'text', text: [e.reason, ...(e.detail ?? [])].join('\n') } }],
           })
+        case 'todos':
+          return notify(sessionId, {
+            sessionUpdate: 'plan',
+            entries: e.todos.map((t) => ({ content: t.content, priority: 'medium', status: t.status })),
+          })
+        case 'mode':
+          return notify(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: e.mode })
         case 'notice':
           if (e.tone === 'error') failure = e.text
           return notify(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n${e.text}\n` } })
@@ -186,6 +239,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
     }
     // The client decides every approval; guardrail matches say why they ask
     const ask = async (req: ApprovalRequest): Promise<Answer> => {
+      if (req.kind === 'plan') return askPlan(sessionId, req)
       const title = req.kind === 'guard' && req.rule ? `${req.verb} ${req.target} (guardrail: ${req.rule.name})` : `${req.verb} ${req.target}`
       announce(req.id, req.tool, req.input, title, 'pending')
       const diff = diffContent(req.tool, req.input)
@@ -208,7 +262,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
     }
     cancelHooks.set(sessionId, onCancel)
     try {
-      await o.agent.run(text, { onEvent, ask })
+      await o.agent.run(text, { onEvent, ask }, images)
     } finally {
       cancelHooks.delete(sessionId)
       save(o)
@@ -225,7 +279,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
       case 'initialize':
         return {
           protocolVersion: ACP_PROTOCOL_VERSION,
-          agentCapabilities: { loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: true } },
+          agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true } },
           authMethods: [],
           agentInfo: { name: 'opencognit', title: 'OpenCognit', version: opts.version },
         }
@@ -236,7 +290,9 @@ export function runAcp(opts: AcpOptions): Promise<void> {
         const o = await open(String(params.cwd ?? process.cwd()), id, undefined, undefined, params.mcpServers)
         if ('error' in o) throw Object.assign(new Error(o.error), { code: -32000 })
         sessions.set(id, o)
-        return { sessionId: id, models: models(o) }
+        // after the answer, so the client knows the session id
+        setTimeout(() => announceCommands(id, o), 0)
+        return { sessionId: id, models: models(o), modes: modes(o) }
       }
       case 'session/load': {
         const id = String(params.sessionId ?? '')
@@ -248,19 +304,23 @@ export function runAcp(opts: AcpOptions): Promise<void> {
           o.agent.messages = stored.messages
           // play the history back so the client can show it
           for (const m of stored.messages) {
-            if (m.role === 'user') notify(id, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: m.content } })
+            if (m.role === 'user') notify(id, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: withoutPlanNote(m.content) } })
             else if (m.role === 'assistant' && m.text) notify(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: m.text } })
           }
         }
         sessions.set(id, o)
-        return { models: models(o) }
+        setTimeout(() => announceCommands(id, o), 0)
+        return { models: models(o), modes: modes(o) }
       }
       case 'session/prompt': {
         const id = String(params.sessionId ?? '')
         const o = sessions.get(id)
         if (!o) throw Object.assign(new Error(`Unknown session ${id}`), { code: -32602 })
         if (o.agent.running) throw Object.assign(new Error('A prompt is already running in this session'), { code: -32000 })
-        return prompt(id, o, promptText(params.prompt))
+        let text = promptText(params.prompt)
+        const own = /^\/(\S+)/.exec(text) && findCommands(o.agent.root).find((c) => c.name === text.split(/\s+/)[0])
+        if (own) text = expandCommand(own, text.slice(own.name.length).trim())
+        return prompt(id, o, text, promptImages(params.prompt))
       }
       case 'session/set_model': {
         const id = String(params.sessionId ?? '')
@@ -269,13 +329,22 @@ export function runAcp(opts: AcpOptions): Promise<void> {
         const next = await open(o.agent.cwd, id, o.meta, String(params.modelId ?? ''))
         if ('error' in next) throw Object.assign(new Error(next.error), { code: -32000 })
         next.agent.messages = o.agent.messages
+        next.agent.mode = o.agent.mode
+        next.agent.todos = o.agent.todos
         // keep the connected MCP servers (the app's among them)
         void next.agent.mcp?.close()
         next.agent.mcp = o.agent.mcp
         sessions.set(id, next)
         return {}
       }
-      case 'session/set_mode':
+      case 'session/set_mode': {
+        const o = sessions.get(String(params.sessionId ?? ''))
+        const mode = String(params.modeId ?? '') as Mode
+        if (!o) throw Object.assign(new Error(`Unknown session ${String(params.sessionId)}`), { code: -32602 })
+        if (!MODES.includes(mode)) throw Object.assign(new Error(`Unknown mode ${mode}`), { code: -32602 })
+        o.agent.mode = mode
+        return {}
+      }
       case 'session/set_config_option':
         return {}
       default:

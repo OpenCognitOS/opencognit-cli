@@ -102,9 +102,14 @@ Type a task. The agent reads and searches the project, then asks before it edits
 Each step gets one line: a white dot for what the agent says, green for a step that worked, red for one that
 failed. Reading and searching fold into one grey line.
 
+For work with several steps the agent keeps a todo list above the prompt and ticks items off as it goes.
+Image paths dropped into the terminal are attached like `@` mentions. Broad searches across many files or
+long docs go to a read-only helper with its own context, so they do not fill the conversation.
+
 | Key | |
 |---|---|
 | `/` | command menu, filters as you type |
+| `@` | file menu: `@src/form.tsx` attaches the file, `@docs/` lists a folder, `@shot.png` sends the picture |
 | `⇧Tab` | how much it may do without asking |
 | `↑` `↓` | earlier prompts |
 | `\` then `Enter` | new line in the prompt |
@@ -120,7 +125,7 @@ failed. Reading and searching fold into one grey line.
 | `/init` | look around and save what matters about this project |
 | `/model` | switch provider or model, the conversation stays |
 | `/config` | all settings, for this project or just for you |
-| `/mode` | asks before edits · edits allowed · runs without asking |
+| `/mode` | asks before edits · edits allowed · runs without asking · plans first |
 | `/allow <command>` · `/deny <command>` | let a command run without asking, or always refuse it |
 | `/resume` | continue an earlier conversation in this project |
 | `/undo` | put back the files the agent changed in its last task |
@@ -129,7 +134,12 @@ failed. Reading and searching fold into one grey line.
 | `/context` | how full the context window is, and what fills it |
 | `/skills` · `/mcp` | skills and MCP servers the agent can use |
 | `/memory` · `/forget <n>` | what it remembers, remove a note |
+| `/export [file]` | save the conversation as Markdown |
 | `/rules` · `/cost` · `/clear` · `/help` · `/exit` | |
+
+**Your own commands**: a Markdown file in `.opencognit/commands/` (or `~/.config/opencognit/commands/`) becomes
+a slash command; its text is the prompt, `$ARGUMENTS` and `$1` … `$9` take what you type after the name.
+`review/pr.md` becomes `/review:pr`. Commands in `.claude/commands/` work as they are.
 
 ## Approvals and guardrails
 
@@ -138,7 +148,11 @@ failed. Reading and searching fold into one grey line.
 | asks before edits (default) | ask | ask | ask, or blocked |
 | edits allowed | run | ask | ask, or blocked |
 | runs without asking | run | run | ask, or blocked |
+| plans first | refused | refused | – |
 
+- **Plan mode** lets the agent read and search, then present a plan. `y` starts it asking before edits,
+  `a` starts it with edits allowed, `n` keeps planning.
+- **Web pages** (`web_fetch`) are read only after you allow the site, once or for the session.
 - **`a` in an approval** remembers the command for this project (`npm test` will not ask again), or the
   guardrail rule, or the MCP tool.
 - **Blocked** commands never run and the agent is told not to work around them.
@@ -206,7 +220,8 @@ opencognit --acp
 ```
 
 The [OpenCognit](https://opencognit.com) desktop app runs it as an agent in a terminal or as a conversation
-with approval buttons, and hands over its own tools. Editors with ACP support, like Zed, can use it the same way.
+with approval buttons, and hands over its own tools. Over ACP it also offers the modes (plan mode included),
+sends the todo list as a plan, takes images and lists your own slash commands. Editors with ACP support, like Zed, can use it the same way.
 
 ## Command line
 
@@ -214,6 +229,8 @@ with approval buttons, and hands over its own tools. Editors with ACP support, l
 opencognit [task]                         start, optionally with a first task
 opencognit -p "task"                      one task without the interface, print the answer
 opencognit -p "task" --yes                same, edits and commands allowed (guardrails still apply)
+opencognit -p "task" --output-format json one JSON result; stream-json prints every event as a line
+opencognit --permission-mode plan         start in plan mode (also ask, edits, auto)
 opencognit --model ollama/qwen3-coder     pick the model
 opencognit --resume <id>                  continue a saved conversation
 opencognit --acp                          Agent Client Protocol on stdio

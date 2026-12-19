@@ -131,4 +131,29 @@ describe('ACP', () => {
     expect((played[0].content as { text: string }).text).toBe('remember me')
     await d.close()
   })
+  it('offers the modes, plans in plan mode and sends the todo list as a plan update', async () => {
+    const asked: Record<string, unknown>[] = []
+    const c = client(
+      [
+        { toolCalls: [{ id: 't1', name: 'todo_write', input: { todos: [{ content: 'Change a.txt', status: 'pending' }] } }] },
+        { toolCalls: [{ id: 'p1', name: 'exit_plan_mode', input: { plan: '1. Change a.txt' } }] },
+        { toolCalls: [{ id: 'e1', name: 'edit_file', input: { path: 'a.txt', old_text: 'old', new_text: 'new' } }] },
+        { text: 'done' },
+      ],
+      (p) => (asked.push(p), { outcome: { outcome: 'selected', optionId: 'allow_always' } }),
+    )
+    await c.call('initialize', { protocolVersion: 1 })
+    const s = (await c.call('session/new', { cwd: c.dir })).result as { sessionId: string; modes: { currentModeId: string; availableModes: { id: string }[] } }
+    expect(s.modes.availableModes.map((m) => m.id)).toEqual(['ask', 'edits', 'auto', 'plan'])
+    await c.call('session/set_mode', { sessionId: s.sessionId, modeId: 'plan' })
+    await c.call('session/prompt', { sessionId: s.sessionId, prompt: [{ type: 'text', text: 'change it' }] })
+    const u = updates(c.seen)
+    expect(u.find((x) => x.sessionUpdate === 'plan')?.entries).toEqual([{ content: 'Change a.txt', priority: 'medium', status: 'pending' }])
+    expect((asked[0].toolCall as { title: string }).title).toBe('Plan ready')
+    expect(u.some((x) => x.sessionUpdate === 'current_mode_update' && x.currentModeId === 'edits')).toBe(true)
+    // edits allowed after the plan: no second question
+    expect(asked).toHaveLength(1)
+    expect(fs.readFileSync(path.join(c.dir, 'a.txt'), 'utf8')).toBe('new\n')
+    await c.close()
+  })
 })

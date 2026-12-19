@@ -3,7 +3,7 @@ import path from 'node:path'
 import { loadConfig, saveConfig } from './config.js'
 import type { McpServerConfig } from './mcp.js'
 
-export type ModeSetting = 'ask' | 'edits' | 'auto'
+export type ModeSetting = 'ask' | 'edits' | 'auto' | 'plan'
 
 // Everything the user can set. User settings live in the config folder, project settings in
 // <project>/.opencognit/settings.json (meant to be committed and shared with the team).

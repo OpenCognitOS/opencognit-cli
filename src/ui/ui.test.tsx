@@ -1,6 +1,7 @@
 import { render } from 'ink-testing-library'
 import { describe, expect, it } from 'vitest'
 import { Approval } from './Approval'
+import { TodoList } from './parts'
 import { Prompt } from './Prompt'
 import { CompactHeader, StartBox, type StartInfo } from './StartBox'
 
@@ -82,5 +83,46 @@ describe('terminal UI', () => {
     ui.stdin.write('\u001b[A')
     await tick()
     expect(ui.lastFrame()).toContain('second')
+  })
+  it('the @ menu offers project files and Tab puts the path in', async () => {
+    const submitted: string[] = []
+    const ui = render(
+      <Prompt width={90} active dim={false} history={[]} placeholder="Ask" onSubmit={(l) => submitted.push(l)} files={() => ['src/form.tsx', 'src/app.ts', 'README.md']} />,
+    )
+    ui.stdin.write('fix @form')
+    await tick()
+    expect(ui.lastFrame()).toContain('form.tsx')
+    expect(ui.lastFrame()).not.toContain('README.md')
+    ui.stdin.write('\t')
+    await tick()
+    ui.stdin.write('\r')
+    await tick()
+    expect(submitted).toEqual(['fix @src/form.tsx'])
+  })
+
+  it('todo list shows progress and the current item', () => {
+    const frame =
+      render(
+        <TodoList
+          width={80}
+          todos={[
+            { content: 'Read the form', status: 'completed' },
+            { content: 'Fix validation', status: 'in_progress' },
+            { content: 'Run tests', status: 'pending' },
+          ]}
+        />,
+      ).lastFrame() ?? ''
+    expect(frame).toContain('Todos · 1/3 done')
+    expect(frame).toContain('▸ Fix validation')
+    expect(frame).toContain('○ Run tests')
+  })
+
+  it('plan approval shows the plan and its three choices', () => {
+    const frame =
+      render(<Approval width={80} req={{ id: 'p', tool: 'exit_plan_mode', input: {}, kind: 'plan', verb: 'Plan', target: 'ready', plan: '1. Change **app.ts**' }} />).lastFrame() ?? ''
+    expect(frame).toContain('Plan ready')
+    expect(frame).toContain('app.ts')
+    expect(frame).toContain('start, edits allowed')
+    expect(frame).toContain('keep planning')
   })
 })

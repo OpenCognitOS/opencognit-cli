@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink'
 import type { ReactNode } from 'react'
-import type { DiffLine } from '../tools.js'
+import type { DiffLine, Todo } from '../tools.js'
 import { C } from './theme.js'
 
 // Square box with an optional title set into the top border: ┌─ Title ───┐
@@ -68,5 +68,29 @@ export function Key({ k, label }: { k: string; label: string }) {
       <Text backgroundColor="#3a3020" color={C.goldBright} bold>{` ${k} `}</Text>
       <Text color={C.text}>{` ${label}   `}</Text>
     </Text>
+  )
+}
+
+// The model's todo list: done items faint, the current one in gold
+export function TodoList({ todos, width }: { todos: Todo[]; width: number }) {
+  const done = todos.filter((t) => t.status === 'completed').length
+  return (
+    <Box flexDirection="column" width={width} paddingX={1}>
+      <Text color={C.faint}>{`Todos · ${done}/${todos.length} done`}</Text>
+      {todos.map((t, i) => (
+        <Text key={i} wrap="truncate-end">
+          {t.status === 'completed' ? (
+            <Text color={C.faint}>
+              {'  ✓ '}
+              <Text strikethrough>{t.content}</Text>
+            </Text>
+          ) : t.status === 'in_progress' ? (
+            <Text color={C.gold} bold>{`  ▸ ${t.content}`}</Text>
+          ) : (
+            <Text color={C.muted}>{`  ○ ${t.content}`}</Text>
+          )}
+        </Text>
+      ))}
+    </Box>
   )
 }

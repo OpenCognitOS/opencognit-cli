@@ -13,8 +13,14 @@ export interface ToolResult {
 
 // One conversation in a provider-neutral shape. `raw` keeps the provider's own assistant
 // content (e.g. Anthropic thinking blocks) so it can be sent back unchanged.
+// A picture in a user message, base64 without the data: prefix
+export interface ImagePart {
+  mediaType: string
+  data: string
+}
+
 export type Message =
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; images?: ImagePart[] }
   | { role: 'assistant'; text: string; toolCalls: ToolCall[]; raw?: { provider: string; content: unknown } }
   | { role: 'tool'; results: ToolResult[] }
 

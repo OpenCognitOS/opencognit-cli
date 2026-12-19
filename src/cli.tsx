@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { render } from 'ink'
-import { Agent, MODE_LABEL, type Answer } from './agent.js'
+import { Agent, MODE_LABEL, MODES, type Mode } from './agent.js'
+import { OUTPUT_FORMATS, printRun, type OutputFormat } from './print.js'
 import { loadConfig, modelChoices, rememberModel, resolveModel, saveConfig } from './config.js'
 import { DEFAULT_GUARDRAILS } from './guard/guardrails.js'
 import { gitBranch, Memory, projectRoot } from './memory.js'
@@ -16,13 +17,14 @@ import { McpHub, readMcpJson, type McpServerConfig } from './mcp.js'
 import { App } from './ui/App.js'
 import type { StartInfo } from './ui/StartBox.js'
 
-export const VERSION = '0.1.0'
+export const VERSION = '0.2.0'
 
 const HELP = `opencognit ${VERSION}: coding agent that asks first and remembers your project
 
 Usage
   opencognit [task]              start, optionally with a first task
   opencognit -p "task"           run one task without the interface and print the answer
+                                 @file in a task attaches the file, @folder/ lists it, image paths attach the picture
   opencognit --model deepseek/deepseek-chat
 
 Models
@@ -39,6 +41,8 @@ Options
       --session-id <id>          use this id for the conversation (apps that track sessions)
       --append-system-prompt-file <file>  extra instructions for the agent
   -y, --yes                      with --print: allow edits and commands (guardrails still apply)
+      --output-format <format>   with --print: text (default), json (one result object) or stream-json (events as JSON lines)
+      --permission-mode <mode>   start in ask, edits, auto or plan (plan: research and plan, change nothing)
   -v, --version                  version
   -h, --help                     this help`
 
@@ -53,10 +57,17 @@ interface Args {
   sessionId?: string
   resume?: string
   appendFile?: string
+  format: OutputFormat
+  mode?: Mode
+}
+
+function fail(message: string): never {
+  console.error(message)
+  process.exit(2)
 }
 
 function parse(argv: string[]): Args {
-  const out: Args = { print: false, yes: false, prompt: '', help: false, version: false, acp: false }
+  const out: Args = { print: false, yes: false, prompt: '', help: false, version: false, acp: false, format: 'text' }
   const rest: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -70,6 +81,15 @@ function parse(argv: string[]): Args {
     else if (a === '--session-id') out.sessionId = argv[++i]
     else if (a === '--resume' || a === '-r') out.resume = argv[++i]
     else if (a === '--append-system-prompt-file') out.appendFile = argv[++i]
+    else if (a === '--output-format') {
+      const f = argv[++i] as OutputFormat
+      if (!OUTPUT_FORMATS.includes(f)) fail(`--output-format takes ${OUTPUT_FORMATS.join(', ')}`)
+      out.format = f
+    } else if (a === '--permission-mode' || a === '--mode') {
+      const m = argv[++i] as Mode
+      if (!MODES.includes(m)) fail(`${a} takes ${MODES.join(', ')}`)
+      out.mode = m
+    }
     else rest.push(a)
   }
   out.prompt = rest.join(' ').trim()
@@ -153,6 +173,7 @@ async function main(): Promise<void> {
   const wanted = args.resume ?? args.sessionId
   const resumed = wanted ? sessions.load(wanted) : null
   if (agent && resumed) agent.messages = resumed.messages
+  if (agent && args.mode) agent.mode = args.mode
 
   if (args.print) {
     if (!agent) {
@@ -163,23 +184,16 @@ async function main(): Promise<void> {
       console.error('Give the task after -p.')
       process.exit(2)
     }
-    if (args.yes) agent.mode = 'auto'
-    let failed = false
-    await agent.run(args.prompt, {
-      onEvent: (e) => {
-        if (e.type === 'text') process.stdout.write(e.delta)
-        else if (e.type === 'text-end') process.stdout.write('\n')
-        else if (e.type === 'blocked') process.stderr.write(`✕ ${e.verb} ${e.target}: ${e.reason}\n`)
-        else if (e.type === 'notice') {
-          if (e.tone === 'error') failed = true
-          process.stderr.write(`${e.text}\n`)
-        }
-      },
-      // without the interface nobody can answer: guardrail approvals are refused, the rest follows --yes
-      ask: async (req): Promise<Answer> => (args.yes && req.kind !== 'guard' ? 'once' : 'no'),
+    if (args.yes && !args.mode) agent.mode = 'auto'
+    // without the interface nobody can answer: guardrail approvals are refused, the rest follows --yes
+    const code = await printRun(agent, args.prompt, {
+      format: args.format,
+      yes: args.yes,
+      out: (t) => void process.stdout.write(t),
+      err: (t) => void process.stderr.write(t),
     })
     await hub.close()
-    process.exit(failed ? 1 : 0)
+    process.exit(code)
   }
 
   const notes = memory.notes()

@@ -1,12 +1,13 @@
 import { Box, Text, useInput } from 'ink'
-import { useState } from 'react'
-import { matchCommands } from '../commands.js'
+import { useRef, useState } from 'react'
+import { matchCommands, type CommandInfo } from '../commands.js'
+import { matchFiles } from '../mentions.js'
 import { TitledBox } from './parts.js'
 import { C } from './theme.js'
 
 const MENU = 8
 
-// The input line: cursor movement, history, and the slash menu that opens on "/"
+// The input line: cursor movement, history, the slash menu that opens on "/" and the file menu on "@"
 export function Prompt({
   width,
   active,
@@ -14,6 +15,8 @@ export function Prompt({
   history,
   placeholder,
   onSubmit,
+  files,
+  commands,
 }: {
   width: number
   active: boolean
@@ -21,6 +24,10 @@ export function Prompt({
   history: string[]
   placeholder: string
   onSubmit: (line: string) => void
+  // project files for the @ menu, read once when it first opens
+  files?: () => string[]
+  // the user's own slash commands, shown after the built-in ones
+  commands?: CommandInfo[]
 }) {
   const [value, setValue] = useState('')
   const [cursor, setCursor] = useState(0)
@@ -28,8 +35,21 @@ export function Prompt({
   const [back, setBack] = useState(-1) // position in history while browsing with ↑
   const [closed, setClosed] = useState(false)
 
-  const matches = closed ? [] : matchCommands(value)
+  const fileCache = useRef<string[] | null>(null)
+  const fileQuery = !closed && files ? /(?:^|\s)@([^\s"]*)$/.exec(value.slice(0, cursor))?.[1] : undefined
+  const fileMatches = fileQuery === undefined ? [] : matchFiles((fileCache.current ??= files!()), fileQuery, 40)
+  const fileMenu = fileMatches.length > 0 && !(fileMatches.length === 1 && fileMatches[0] === fileQuery)
+  const matches = closed || fileMenu ? [] : matchCommands(value, commands)
   const menu = matches.length > 0 && !(matches.length === 1 && matches[0].name === value)
+  // put the chosen file in place of the typed "@que…"
+  const completeFile = (file: string): void => {
+    const head = value.slice(0, cursor - (fileQuery ?? '').length - 1)
+    const token = `@${/\s/.test(file) ? `"${file}"` : file} `
+    const tail = value.slice(cursor).replace(/^\S*/, '')
+    setValue(head + token + tail)
+    setCursor(head.length + token.length)
+    setPick(0)
+  }
   const set = (v: string, c = v.length): void => {
     setValue(v)
     setCursor(Math.max(0, Math.min(v.length, c)))
@@ -39,6 +59,12 @@ export function Prompt({
 
   useInput(
     (ch, key) => {
+      if (fileMenu && (key.upArrow || key.downArrow)) {
+        setPick((p) => (p + (key.upArrow ? fileMatches.length - 1 : 1)) % fileMatches.length)
+        return
+      }
+      if (fileMenu && ((key.tab && !key.shift) || key.return)) return completeFile(fileMatches[Math.min(pick, fileMatches.length - 1)])
+      if (fileMenu && key.escape) return setClosed(true)
       if (menu && (key.upArrow || key.downArrow)) {
         setPick((p) => (p + (key.upArrow ? matches.length - 1 : 1)) % matches.length)
         return
@@ -132,6 +158,24 @@ export function Prompt({
           )}
         </Text>
       </TitledBox>
+      {fileMenu && active ? (
+        <Box flexDirection="column" paddingX={2}>
+          {fileMatches.slice(Math.max(0, Math.min(pick - MENU + 1, fileMatches.length - MENU)), Math.max(0, Math.min(pick - MENU + 1, fileMatches.length - MENU)) + MENU).map((f) => {
+            const on = f === fileMatches[pick]
+            const cut = f.lastIndexOf('/') + 1
+            return (
+              <Text key={f} wrap="truncate-start">
+                <Text color={on ? C.goldBright : C.faint}>{on ? '› ' : '  '}</Text>
+                <Text color={on ? C.muted : C.faint}>{f.slice(0, cut)}</Text>
+                <Text color={on ? C.goldBright : C.text} bold={on}>
+                  {f.slice(cut)}
+                </Text>
+              </Text>
+            )
+          })}
+          <Text color={C.faint}>{`  Tab or Enter attaches · ${fileMatches.length >= 40 ? '40+' : fileMatches.length} files`}</Text>
+        </Box>
+      ) : null}
       {menu && active ? (
         <Box flexDirection="column" paddingX={2}>
           {matches.slice(start, start + MENU).map((m, k) => {

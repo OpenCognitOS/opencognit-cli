@@ -237,3 +237,86 @@ describe('agent', () => {
     expect(retryKind(Object.assign(new Error('Parsing failed. The model generated output that could not be parsed'), { status: 400 }))).toBe('parse')
   })
 })
+
+describe('todos and plan mode', () => {
+  const runIn = (mode: Agent['mode'], provider: Provider, answers: Answer[], prompt = 'go') => {
+    const agent = new Agent(provider, dir, dir, new Memory(dir), {}, new SettingsStore(dir))
+    agent.mode = mode
+    const events: AgentEvent[] = []
+    const asked: ApprovalRequest[] = []
+    const done = agent.run(prompt, { onEvent: (e) => events.push(e), ask: async (req) => (asked.push(req), answers.shift() ?? 'no') })
+    return { agent, events, asked, done }
+  }
+
+  it('keeps the todo list the model sends and reports it', async () => {
+    const todos = [
+      { content: 'Read the form', status: 'completed' },
+      { content: 'Fix validation', status: 'in_progress' },
+    ]
+    const r = runIn('ask', scripted([{ toolCalls: [{ id: '', name: 'todo_write', input: { todos } }] }, { text: 'ok' }]), [])
+    await r.done
+    expect(r.agent.todos).toEqual(todos)
+    expect(r.events.some((e) => e.type === 'todos' && e.todos.length === 2)).toBe(true)
+    expect(r.asked).toHaveLength(0)
+  })
+
+  it('refuses a todo list with two items in progress', async () => {
+    const todos = [
+      { content: 'a', status: 'in_progress' },
+      { content: 'b', status: 'in_progress' },
+    ]
+    const r = runIn('ask', scripted([{ toolCalls: [{ id: '', name: 'todo_write', input: { todos } }] }, { text: 'ok' }]), [])
+    await r.done
+    const tool = r.agent.messages.find((m) => m.role === 'tool')
+    expect(tool?.role === 'tool' && tool.results[0].isError).toBe(true)
+    expect(r.agent.todos).toEqual([])
+  })
+
+  it('plan mode marks the prompt and refuses edits without asking', async () => {
+    const r = runIn('plan', scripted([{ toolCalls: [edit] }, { text: 'plan' }]), ['once'])
+    await r.done
+    expect(r.asked).toHaveLength(0)
+    expect(fs.readFileSync(path.join(dir, 'app.ts'), 'utf8')).toContain('const b = 2')
+    const first = r.agent.messages[0]
+    expect(first.role === 'user' && first.content.startsWith('[Plan mode')).toBe(true)
+  })
+
+  it('an approved plan ends plan mode, and the edit then runs', async () => {
+    const plan = { id: '', name: 'exit_plan_mode', input: { plan: '1. Set b to 3' } }
+    const r = runIn('plan', scripted([{ toolCalls: [plan] }, { toolCalls: [edit] }, { text: 'done' }]), ['always'])
+    await r.done
+    expect(r.asked[0].kind).toBe('plan')
+    expect(r.asked[0].plan).toBe('1. Set b to 3')
+    expect(r.agent.mode).toBe('edits')
+    expect(r.events.some((e) => e.type === 'mode' && e.mode === 'edits')).toBe(true)
+    expect(fs.readFileSync(path.join(dir, 'app.ts'), 'utf8')).toContain('const b = 3')
+  })
+
+  it('a rejected plan stays in plan mode', async () => {
+    const plan = { id: '', name: 'exit_plan_mode', input: { plan: 'x' } }
+    const r = runIn('plan', scripted([{ toolCalls: [plan] }, { text: 'what to change?' }]), ['no'])
+    await r.done
+    expect(r.agent.mode).toBe('plan')
+  })
+})
+
+describe('task helper', () => {
+  it('runs a read-only helper and returns its answer to the agent', async () => {
+    const task = { id: '', name: 'task', input: { description: 'Find b', prompt: 'Where is b set?' } }
+    // parent: calls task; helper: reads a file, tries an edit, answers; parent: done
+    const p = scripted([
+      { toolCalls: [task] },
+      { toolCalls: [{ id: '', name: 'read_file', input: { path: 'app.ts' } }] },
+      { toolCalls: [edit] },
+      { text: 'b is set in app.ts line 2' },
+      { text: 'done' },
+    ])
+    const r = run(p, ['once'])
+    await r.done
+    const result = r.agent.messages.find((m) => m.role === 'tool')
+    expect(result?.role === 'tool' && result.results[0].content).toBe('b is set in app.ts line 2')
+    expect(fs.readFileSync(path.join(dir, 'app.ts'), 'utf8')).toContain('const b = 2')
+    expect(r.asked).toHaveLength(0)
+    expect(r.events.some((e) => e.type === 'tool-done' && e.outcome.note === '1 step')).toBe(true)
+  })
+})

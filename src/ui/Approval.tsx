@@ -1,5 +1,6 @@
 import { Box, Text } from 'ink'
 import type { ApprovalRequest } from '../agent.js'
+import { Markdown } from './markdown.js'
 import { Diff, Key, TitledBox } from './parts.js'
 import { C } from './theme.js'
 
@@ -9,7 +10,26 @@ const VERDICT = {
   allowed: { label: 'allowed', color: C.success },
 } as const
 
+const hostOf = (url: string): string => {
+  try {
+    return new URL(url).host
+  } catch {
+    return 'this site'
+  }
+}
+
 export function Approval({ req, width }: { req: ApprovalRequest; width: number }) {
+  if (req.kind === 'plan')
+    return (
+      <TitledBox title="Plan ready" color={C.gold} width={width}>
+        <Markdown text={req.plan ?? ''} />
+        <Box marginTop={1}>
+          <Key k="y" label="start, ask before edits" />
+          <Key k="a" label="start, edits allowed" />
+          <Key k="n" label="keep planning" />
+        </Box>
+      </TitledBox>
+    )
   const pad = Math.min(40, Math.max(...(req.unpacked ?? []).map((u) => u.command.length), 0) + 3)
   return (
     <TitledBox title="Approval needed" color={C.warning} width={width}>
@@ -26,6 +46,14 @@ export function Approval({ req, width }: { req: ApprovalRequest; width: number }
             {JSON.stringify(req.input).slice(0, 400)}
           </Text>
         </Box>
+      ) : req.kind === 'web' ? (
+        <Text wrap="wrap">
+          <Text color={C.muted}>Read </Text>
+          <Text color={C.strong} bold>
+            {req.target}
+          </Text>
+          <Text color={C.muted}>?</Text>
+        </Text>
       ) : req.kind === 'edit' ? (
         <Text>
           <Text color={C.muted}>{`${req.verb} `}</Text>
@@ -68,6 +96,8 @@ export function Approval({ req, width }: { req: ApprovalRequest; width: number }
               ? 'always in this project'
               : req.kind === 'mcp'
                 ? `always allow ${req.target} here`
+                : req.kind === 'web'
+                ? `allow ${hostOf(req.target)} this session`
                 : req.kind === 'edit'
                 ? 'allow edits this session'
                 : `always allow ${(req.allowPatterns ?? []).map((p) => `“${p}”`).join(', ') || 'this'} here`

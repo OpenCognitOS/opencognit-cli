@@ -65,6 +65,20 @@ describe('opencognit (built)', () => {
     expect(push.err).toContain('You said no')
   })
 
+  it('plan mode with --yes still changes nothing, json prints one result', () => {
+    const edit = { name: 'edit_file', input: { path: 'app.js', old_text: 'a - b', new_text: 'a + b' } }
+    const r = run(['-p', '--yes', '--permission-mode', 'plan', '--output-format', 'json', 'fix @app.js'], [{ toolCalls: [edit] }, { text: 'Plan: use a + b.' }])
+    expect(r.code).toBe(0)
+    expect(fs.readFileSync(path.join(dir, 'app.js'), 'utf8')).toContain('a - b')
+    expect(JSON.parse(r.out)).toMatchObject({ type: 'result', is_error: false, result: 'Plan: use a + b.' })
+  })
+
+  it('refuses an unknown output format', () => {
+    const r = run(['-p', '--output-format', 'xml', 'hi'], [])
+    expect(r.code).toBe(2)
+    expect(r.err).toContain('text, json, stream-json')
+  })
+
   it('blocks a destructive command and keeps the history', () => {
     const r = run(['-p', 'reset', '--yes'], [{ toolCalls: [{ name: 'bash', input: { command: 'git reset --hard HEAD~1' } }] }, { text: 'ok' }])
     expect(r.err).toContain('Destroy git history')

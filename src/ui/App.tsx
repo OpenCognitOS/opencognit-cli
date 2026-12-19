@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 import { Box, measureElement, Static, Text, useApp, useInput, useWindowSize, type DOMElement } from 'ink'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Agent, errorText, MODE_LABEL, MODES, type AgentEvent, type Answer, type ApprovalRequest, type Mode } from '../agent.js'
@@ -8,10 +10,13 @@ import { commandMatches, type SettingsStore } from '../settings.js'
 import { contextBar } from '../context.js'
 import { PRESETS, removeKey } from '../config.js'
 import { skillDirs } from '../skills.js'
-import type { DiffLine } from '../tools.js'
+import { expandMentions, projectFiles } from '../mentions.js'
+import { conversationMarkdown } from '../export.js'
+import { expandCommand, findCommands, type CustomCommand } from '../custom-commands.js'
+import type { DiffLine, Todo } from '../tools.js'
 import { Approval } from './Approval.js'
 import { Markdown } from './markdown.js'
-import { Diff, Note } from './parts.js'
+import { Diff, Note, TodoList } from './parts.js'
 import { Pick, type PickItem } from './Pick.js'
 import { Prompt } from './Prompt.js'
 import { Config } from './Config.js'
@@ -143,6 +148,9 @@ export function App({
   const session = useRef({ id: given?.id ?? Sessions.newId(), started: given?.started ?? new Date().toISOString(), title: given?.title ?? '' })
   const [approval, setApproval] = useState<{ req: ApprovalRequest; resolve: (a: Answer) => void } | null>(null)
   const [mode, setMode] = useState(agent?.mode ?? 'ask')
+  const [todos, setTodos] = useState<Todo[]>([])
+  // the user's own slash commands; read again after each task, so new files show up
+  const [custom, setCustom] = useState<CustomCommand[]>(() => findCommands(agent?.root ?? process.cwd()))
   const [tick, setTick] = useState(0)
   const [ctrlC, setCtrlC] = useState(false)
   const liveRef = useRef('')
@@ -183,6 +191,10 @@ export function App({
         } else if (cur) push({ kind: 'tool', verb: cur.verb, target: cur.target, note: e.outcome.note, diff: e.outcome.diff, ok: !e.outcome.isError })
         return null
       })
+    } else if (e.type === 'todos') {
+      setTodos(e.todos)
+    } else if (e.type === 'mode') {
+      setMode(e.mode)
     } else if (e.type === 'blocked') {
       flushGroup()
       push({ kind: 'blocked', verb: e.verb, target: e.target, reason: e.reason, detail: e.detail })
@@ -209,17 +221,26 @@ export function App({
     }
     if (!session.current.title) session.current.title = shown.slice(0, 80)
     push({ kind: 'user', text: shown })
+    // @files and dropped image paths go along with the prompt
+    const extra = expandMentions(prompt, agent.cwd)
+    if (extra.attached.length) push({ kind: 'notice', tone: 'info', text: `Attached ${extra.attached.join(', ')}` })
+    if (extra.skipped.length) push({ kind: 'notice', tone: 'warn', text: `Not attached: ${extra.skipped.join(', ')}` })
     setBusy(true)
     started.current = Date.now()
     failed.current = false
     const before = agent.usage.input + agent.usage.output
-    await agent.run(prompt, {
-      onEvent,
-      ask: (req) => new Promise<Answer>((resolve) => setApproval({ req, resolve })),
-    })
+    await agent.run(
+      extra.text,
+      {
+        onEvent,
+        ask: (req) => new Promise<Answer>((resolve) => setApproval({ req, resolve })),
+      },
+      extra.images,
+    )
     flushGroup()
     setBusy(false)
     setMode(agent.mode)
+    setCustom(findCommands(agent.root))
     save(agent)
     if (!failed.current) push({ kind: 'done', seconds: (Date.now() - started.current) / 1000, tokens: agent.usage.input + agent.usage.output - before })
   }
@@ -237,10 +258,30 @@ export function App({
         return exit()
       case '/help':
         return info(
-          [...COMMANDS.map((c) => `${(c.name + (c.args ? ' ' + c.args : '')).padEnd(22)} ${c.description}`), '', ...KEYS.map(([k, v]) => `${k.padEnd(22)} ${v}`)].join('\n'),
+          [
+            ...COMMANDS.map((c) => `${(c.name + (c.args ? ' ' + c.args : '')).padEnd(22)} ${c.description}`),
+            ...(custom.length ? ['', 'Your commands (.opencognit/commands, .claude/commands)', ...custom.map((c) => `${(c.name + (c.args ? ' ' + c.args : '')).padEnd(22)} ${c.description}`)] : []),
+            '',
+            ...KEYS.map(([k, v]) => `${k.padEnd(22)} ${v}`),
+          ].join('\n'),
         )
+      case '/export': {
+        if (!agent?.messages.length) return info('Nothing to export yet.')
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')
+        const file = path.resolve(agent.cwd, arg || `opencognit-${stamp}.md`)
+        try {
+          fs.writeFileSync(file, conversationMarkdown(agent.messages, { title: session.current.title, model: agent.provider.model, cwd: agent.cwd, date: new Date() }))
+        } catch (err) {
+          return push({ kind: 'notice', tone: 'error', text: `Could not write ${file}: ${errorText(err)}` })
+        }
+        return info(`Saved to ${file}`)
+      }
       case '/clear':
-        if (agent) agent.messages = []
+        if (agent) {
+          agent.messages = []
+          agent.todos = []
+        }
+        setTodos([])
         session.current = { id: Sessions.newId(), started: new Date().toISOString(), title: '' }
         return info('Fresh conversation. Memory stays.')
       case '/model':
@@ -411,8 +452,11 @@ export function App({
           },
         })
       }
-      default:
+      default: {
+        const own = custom.find((c) => c.name === name)
+        if (own) return send(expandCommand(own, arg), line)
         return push({ kind: 'notice', tone: 'warn', text: `Unknown command ${name}. Type / to see them all.` })
+      }
     }
   }
 
@@ -420,7 +464,8 @@ export function App({
     history.add(line)
     if (line.startsWith('/')) {
       // commands that hand a task to the agent show themselves when the task starts
-      if (!['/review', '/commit', '/init'].includes(line.split(/\s+/)[0])) push({ kind: 'user', text: line })
+      const first = line.split(/\s+/)[0]
+      if (!['/review', '/commit', '/init'].includes(first) && !custom.some((c) => c.name === first)) push({ kind: 'user', text: line })
       void command(line)
     }
     else void send(line)
@@ -516,6 +561,11 @@ export function App({
             <Text color={C.text}>{running.target}</Text>
           </Text>
         ) : null}
+        {todos.length && (busy || todos.some((t) => t.status !== 'completed')) ? (
+          <Box marginTop={1}>
+            <TodoList todos={todos} width={width} />
+          </Box>
+        ) : null}
         {approval ? (
           <Box marginTop={1}>
             <Approval req={approval.req} width={width} />
@@ -560,7 +610,7 @@ export function App({
           </Box>
         ) : null}
         <Box marginTop={1}>
-          <Prompt width={width} active={inputActive} dim={!inputActive} history={history.entries} placeholder="Ask for a change, or type / for commands" onSubmit={submit} />
+          <Prompt width={width} active={inputActive} dim={!inputActive} history={history.entries} placeholder="Ask for a change, @ for files, / for commands" onSubmit={submit} files={() => projectFiles(agent?.cwd ?? process.cwd())} commands={custom} />
         </Box>
         <Box width={width} justifyContent="space-between" paddingX={1}>
           <Box flexShrink={0}>

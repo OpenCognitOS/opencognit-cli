@@ -11,7 +11,7 @@ export const COMMANDS: CommandInfo[] = [
   { name: '/model', description: 'switch provider or model (k: new API key)' },
   { name: '/logout', args: '[provider]', description: 'forget the saved API key of a provider' },
   { name: '/config', description: 'settings: approvals, guardrails, memory, allowed commands' },
-  { name: '/mode', args: '[ask|edits|auto]', description: 'how much it may do without asking' },
+  { name: '/mode', args: '[ask|edits|auto|plan]', description: 'how much it may do without asking' },
   { name: '/allow', args: '<command>', description: 'let a command run without asking in this project' },
   { name: '/deny', args: '<command>', description: 'always refuse a command in this project' },
   { name: '/resume', description: 'continue an earlier conversation in this project' },
@@ -27,14 +27,17 @@ export const COMMANDS: CommandInfo[] = [
   { name: '/forget', args: '<number>', description: 'remove a note from memory' },
   { name: '/rules', description: 'guardrails and what you allowed' },
   { name: '/cost', description: 'tokens used in this session' },
+  { name: '/export', args: '[file]', description: 'save this conversation as Markdown' },
   { name: '/clear', description: 'start a fresh conversation (memory stays)' },
   { name: '/exit', description: 'quit' },
 ]
 
-export function matchCommands(input: string): CommandInfo[] {
+// extra: the user's own commands (.opencognit/commands), listed after the built-in ones
+export function matchCommands(input: string, extra: CommandInfo[] = []): CommandInfo[] {
   if (!input.startsWith('/') || input.includes(' ')) return []
   const q = input.slice(1).toLowerCase()
-  const starts = COMMANDS.filter((c) => c.name.slice(1).startsWith(q))
-  const contains = COMMANDS.filter((c) => !starts.includes(c) && (c.name.includes(q) || c.description.includes(q)))
+  const all = [...COMMANDS, ...extra]
+  const starts = all.filter((c) => c.name.slice(1).toLowerCase().startsWith(q))
+  const contains = all.filter((c) => !starts.includes(c) && (c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q)))
   return [...starts, ...contains]
 }

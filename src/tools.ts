@@ -3,8 +3,32 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { withoutSecretEnv } from './guard/secret-guard.js'
 import type { ToolSpec } from './providers/types.js'
+import { fetchPage, parseUrl } from './web.js'
 
-export type ToolKind = 'read' | 'edit' | 'bash' | 'memory'
+export type ToolKind = 'read' | 'edit' | 'bash' | 'memory' | 'todo' | 'plan' | 'web'
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+export interface Todo {
+  content: string
+  status: TodoStatus
+}
+const TODO_STATUS: TodoStatus[] = ['pending', 'in_progress', 'completed']
+
+// Check the list the model sent: every item needs text and a known status, at most one in progress
+export function parseTodos(value: unknown): Todo[] | string {
+  if (!Array.isArray(value)) return 'todos must be a list.'
+  const out: Todo[] = []
+  for (const item of value) {
+    const o = (item ?? {}) as Record<string, unknown>
+    const content = str(o.content).replace(/\s+/g, ' ').trim()
+    const status = str(o.status) as TodoStatus
+    if (!content) return 'Every todo needs content.'
+    if (!TODO_STATUS.includes(status)) return `Unknown status “${status}”: use pending, in_progress or completed.`
+    out.push({ content, status })
+  }
+  if (out.filter((t) => t.status === 'in_progress').length > 1) return 'Only one todo can be in_progress at a time.'
+  return out
+}
 
 export interface DiffLine {
   n: number
@@ -24,6 +48,7 @@ export interface ToolContext {
   cwd: string
   signal?: AbortSignal
   remember: (note: string) => void
+  setTodos?: (todos: Todo[]) => void
 }
 
 export interface Tool {
@@ -51,7 +76,7 @@ export function clip(text: string, max = MAX_OUTPUT): string {
   return `${text.slice(0, half)}\n… ${text.length - max} characters left out …\n${text.slice(-half)}`
 }
 
-function walk(root: string, limit: number): string[] {
+export function walk(root: string, limit: number): string[] {
   const out: string[] = []
   const stack = [root]
   while (stack.length && out.length < limit) {
@@ -267,6 +292,24 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    kind: 'web',
+    spec: {
+      name: 'web_fetch',
+      description:
+        'Read a web page (docs, an issue, a changelog) as plain text. Only for URLs the user gave or that you found in the project or in earlier pages; do not guess URLs.',
+      parameters: { type: 'object', properties: { url: { type: 'string', description: 'full http(s) URL' } }, required: ['url'] },
+    },
+    describe: (i) => ['Fetch', str(i.url)],
+    async run(i, ctx) {
+      const url = parseUrl(str(i.url))
+      if (typeof url === 'string') return { content: url, isError: true }
+      const page = await fetchPage(url, ctx.signal)
+      const head = page.finalUrl !== url.href ? `(redirected to ${page.finalUrl})\n\n` : ''
+      if (page.status >= 400) return { content: `${head}HTTP ${page.status}\n${clip(page.text, 2000)}`, isError: true, note: `✕ ${page.status}` }
+      return { content: head + (clip(page.text) || '(empty page)'), note: `${Math.round(page.text.length / 1000)}k chars` }
+    },
+  },
+  {
     kind: 'memory',
     spec: {
       name: 'remember',
@@ -280,6 +323,53 @@ export const TOOLS: Tool[] = [
       if (!note) return { content: 'Empty note.', isError: true }
       ctx.remember(note)
       return { content: 'Saved.', note: 'memory +1' }
+    },
+  },
+  {
+    kind: 'todo',
+    spec: {
+      name: 'todo_write',
+      description:
+        'Keep a todo list for work with several steps, so you and the user can follow progress. Send the whole list each time: mark one item in_progress before you start it and completed right after it is done. Skip it for small, single-step tasks.',
+      parameters: {
+        type: 'object',
+        properties: {
+          todos: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                content: { type: 'string', description: 'What to do, as a short imperative.' },
+                status: { type: 'string', enum: TODO_STATUS },
+              },
+              required: ['content', 'status'],
+            },
+          },
+        },
+        required: ['todos'],
+      },
+    },
+    describe: (i) => ['Todos', Array.isArray(i.todos) ? `${i.todos.length} items` : ''],
+    async run(i, ctx) {
+      const todos = parseTodos(i.todos)
+      if (typeof todos === 'string') return { content: todos, isError: true }
+      ctx.setTodos?.(todos)
+      const done = todos.filter((t) => t.status === 'completed').length
+      return { content: `Todo list updated (${done}/${todos.length} done).`, note: `${done}/${todos.length} done` }
+    },
+  },
+  {
+    kind: 'plan',
+    spec: {
+      name: 'exit_plan_mode',
+      description:
+        'Only in plan mode: when your plan is ready, present it here (Markdown, concrete steps and the files you will change). The user approves it, then you may start editing; or they ask for changes and you keep planning.',
+      parameters: { type: 'object', properties: { plan: { type: 'string' } }, required: ['plan'] },
+    },
+    describe: () => ['Plan', 'ready for review'],
+    // handled by the agent, which asks the user
+    async run() {
+      return { content: 'Handled by the agent.' }
     },
   },
 ]

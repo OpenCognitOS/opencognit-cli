@@ -5,7 +5,13 @@ type Param = Anthropic.MessageParam
 
 function toAnthropic(messages: Message[]): Param[] {
   return messages.map((m): Param => {
-    if (m.role === 'user') return { role: 'user', content: m.content }
+    if (m.role === 'user') {
+      if (!m.images?.length) return { role: 'user', content: m.content }
+      const images = m.images.map(
+        (img): Anthropic.ImageBlockParam => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType as Anthropic.Base64ImageSource['media_type'], data: img.data } }),
+      )
+      return { role: 'user', content: [...images, { type: 'text', text: m.content }] }
+    }
     if (m.role === 'tool') {
       return {
         role: 'user',
@@ -21,19 +27,42 @@ function toAnthropic(messages: Message[]): Param[] {
   })
 }
 
+const CACHE: Anthropic.CacheControlEphemeral = { type: 'ephemeral' }
+
+// Prompt caching: one breakpoint after tools + system (stable for the whole session),
+// one on the last block of the conversation, so every turn reads the prefix the
+// previous turn wrote. The API allows 4 breakpoints; we use 2.
+export function withCache(system: string, messages: Param[]): { system: Anthropic.TextBlockParam[]; messages: Param[] } {
+  const out = messages.slice()
+  const last = out[out.length - 1]
+  if (last) {
+    const blocks: Anthropic.ContentBlockParam[] =
+      typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content.slice()
+    const i = blocks.length - 1
+    const b = blocks[i]
+    // thinking blocks cannot carry cache_control; they are never last in a user turn anyway
+    if (b && b.type !== 'thinking' && b.type !== 'redacted_thinking') {
+      blocks[i] = { ...b, cache_control: CACHE } as Anthropic.ContentBlockParam
+      out[out.length - 1] = { ...last, content: blocks } as Param
+    }
+  }
+  return { system: system ? [{ type: 'text', text: system, cache_control: CACHE }] : [], messages: out }
+}
+
 export function anthropicProvider(model: string, label: string, apiKey?: string): Provider {
   const client = new Anthropic({ apiKey })
   return {
     label,
     model,
     async send({ system, messages, tools, signal, onText }: SendOptions): Promise<Turn> {
+      const cached = withCache(system, toAnthropic(messages))
       const stream = client.messages.stream(
         {
           model,
           max_tokens: 32000,
-          system,
+          system: cached.system,
           thinking: { type: 'adaptive' },
-          messages: toAnthropic(messages),
+          messages: cached.messages,
           tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters as Anthropic.Tool.InputSchema })),
         },
         { signal },
