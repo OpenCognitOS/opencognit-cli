@@ -47,7 +47,8 @@ export function expandMentions(prompt: string, cwd: string): Expanded {
   const files: string[] = []
   for (const raw of findMentions(prompt)) {
     const full = path.resolve(cwd, expandHome(raw))
-    const shown = rel(cwd, full)
+    // forward slashes on every system, as the model and the menu show paths
+    const shown = rel(cwd, full).split(path.sep).join('/')
     let stat: fs.Stats
     try {
       stat = fs.statSync(full)
