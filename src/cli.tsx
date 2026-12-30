@@ -17,7 +17,8 @@ import { McpHub, readMcpJson, type McpServerConfig } from './mcp.js'
 import { App } from './ui/App.js'
 import type { StartInfo } from './ui/StartBox.js'
 
-export const VERSION = '0.2.0'
+// package.json is always part of the npm package, one folder above dist (and src)
+export const VERSION: string = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
 const HELP = `opencognit ${VERSION}: coding agent that asks first and remembers your project
 
