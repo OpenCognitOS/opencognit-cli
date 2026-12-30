@@ -25,3 +25,34 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run test:e2e
+
+  global-install:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Globale Installation aus dem Paket prüfen
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=$(npm pack --silent)
+          version=$(node -p "require('./package.json').version")
+          prefix=$(mktemp -d)
+          absolute=$(node -p "require('node:path').resolve(process.argv[1])" "$prefix")
+          npm install --global --prefix "$absolute" "./$archive"
+          cd "$prefix"
+          npm ls --global --prefix "$absolute"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            actual=$(./opencognit.cmd --version | tr -d '\r')
+          else
+            actual=$(./bin/opencognit --version)
+          fi
+          test "$actual" = "$version"

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { Box, measureElement, Static, Text, useApp, useInput, useWindowSize, type DOMElement } from 'ink'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Agent, errorText, MODE_LABEL, MODES, type AgentEvent, type Answer, type ApprovalRequest, type Mode } from '../agent.js'
-import { COMMANDS } from '../commands.js'
+import { COMMANDS, COMMIT_PROMPT, INIT_PROMPT, REVIEW_PROMPT } from '../commands.js'
 import { Sessions, type History } from '../sessions.js'
 import { commandMatches, type SettingsStore } from '../settings.js'
 import { contextBar } from '../context.js'
@@ -63,14 +63,6 @@ const KEYS = [
   ['\\ Enter', 'new line in the prompt'],
   ['Ctrl+C', 'interrupt, twice to quit'],
 ]
-
-const REVIEW_PROMPT =
-  'Review the uncommitted changes in this repository (git diff and new files). Look for bugs, missing edge cases, leftover debug code and anything that would break the build. List concrete findings with file and line, most important first. Do not change any files.'
-const COMMIT_PROMPT =
-  'Look at git status and the diff. Write a short commit message in the style of this repository’s recent commits (git log -5), stage only the files that belong to this change, and commit.'
-
-const INIT_PROMPT =
-  'Look around this project: the README, the build and test setup, the folder layout, conventions. Then save the most useful lasting facts with remember (at most 10 short notes) and give me a two-line summary.'
 
 export function App({
   initialAgent,

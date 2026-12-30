@@ -520,6 +520,16 @@ export class Agent {
     return { restored, removed }
   }
 
+  // Another model goes on with the same conversation: also what it did so far, so /undo and /cost still know it
+  takeOver(from: Agent): void {
+    this.messages = from.messages
+    this.mode = from.mode
+    this.todos = from.todos
+    this.usage = from.usage
+    this.checkpoints = from.checkpoints
+    this.allowedHosts = from.allowedHosts
+  }
+
   get canUndo(): boolean {
     return this.checkpoints.some((f) => f.size > 0)
   }

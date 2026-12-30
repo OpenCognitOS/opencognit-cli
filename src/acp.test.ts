@@ -131,6 +131,34 @@ describe('ACP', () => {
     expect((played[0].content as { text: string }).text).toBe('remember me')
     await d.close()
   })
+  it('offers the built-in commands and answers them without the model', async () => {
+    const c = client([{ toolCalls: [{ id: 'w1', name: 'write_file', input: { path: 'b.txt', content: 'x\n' } }] }, { text: 'written' }], () => ({ outcome: { outcome: 'selected', optionId: 'allow_once' } }))
+    await c.call('initialize', { protocolVersion: 1 })
+    const sessionId = ((await c.call('session/new', { cwd: c.dir })).result as { sessionId: string }).sessionId
+    const say = async (text: string): Promise<string> => {
+      const from = c.seen.length
+      const r = await c.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+      expect(r.result).toEqual({ stopReason: 'end_turn' })
+      return updates(c.seen.slice(from)).filter((u) => u.sessionUpdate === 'agent_message_chunk').map((u) => (u.content as { text: string }).text).join('')
+    }
+    expect(await say('write it')).toBe('written')
+    await new Promise((r) => setTimeout(r, 20))
+    const offered = updates(c.seen).find((u) => u.sessionUpdate === 'available_commands_update')!.availableCommands as { name: string }[]
+    expect(offered.map((x) => x.name)).toEqual(expect.arrayContaining(['review', 'commit', 'undo', 'compact']))
+    expect(await say('/diff')).toContain('| `b.txt` | new |')
+    expect(await say('/cost')).toContain('| Input | 20 |')
+    expect(await say('/undo')).toContain('removed `b.txt`')
+    expect(fs.existsSync(path.join(c.dir, 'b.txt'))).toBe(false)
+    expect(await say('/undo')).toContain('Nothing to undo')
+    expect(await say('/export ../out.md')).toContain('Only files inside the project')
+    expect(await say('/export a.txt')).toContain('exists already')
+    expect(fs.readFileSync(path.join(c.dir, 'a.txt'), 'utf8')).toBe('old\n')
+    // these two are work for the model
+    expect(await say('/review')).toBe('done')
+    expect(await say('/compact')).toContain('Conversation compacted')
+    await c.close()
+  })
+
   it('offers the modes, plans in plan mode and sends the todo list as a plan update', async () => {
     const asked: Record<string, unknown>[] = []
     const c = client(

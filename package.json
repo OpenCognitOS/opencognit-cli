@@ -1,6 +1,6 @@
 {
   "name": "opencognit",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Coding agent for the terminal that asks first and remembers your project",
   "license": "MIT",
   "author": "OpenCognit",

@@ -32,6 +32,14 @@ export const COMMANDS: CommandInfo[] = [
   { name: '/exit', description: 'quit' },
 ]
 
+// Tasks behind the commands that hand work to the agent
+export const REVIEW_PROMPT =
+  'Review the uncommitted changes in this repository (git diff and new files). Look for bugs, missing edge cases, leftover debug code and anything that would break the build. List concrete findings with file and line, most important first. Do not change any files.'
+export const COMMIT_PROMPT =
+  'Look at git status and the diff. Write a short commit message in the style of this repository’s recent commits (git log -5), stage only the files that belong to this change, and commit.'
+export const INIT_PROMPT =
+  'Look around this project: the README, the build and test setup, the folder layout, conventions. Then save the most useful lasting facts with remember (at most 10 short notes) and give me a two-line summary.'
+
 // extra: the user's own commands (.opencognit/commands), listed after the built-in ones
 export function matchCommands(input: string, extra: CommandInfo[] = []): CommandInfo[] {
   if (!input.startsWith('/') || input.includes(' ')) return []

@@ -1,6 +1,6 @@
 #!/bin/sh
 # OpenCognit CLI installer for Linux and macOS:
-#   curl -fsSL https://opencognit.com/install.sh | sh
+#   curl -fsSL https://opencognit.com/cli.sh | sh
 # Needs Node.js 22 or newer. Installs the npm package "opencognit" for the current user.
 set -e
 

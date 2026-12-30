@@ -7,6 +7,7 @@ import { MODE_LABEL, MODE_NAME, MODES, withoutPlanNote, type Agent, type AgentEv
 import { Sessions } from './sessions.js'
 import type { McpServerConfig } from './mcp.js'
 import type { ImagePart } from './providers/types.js'
+import { chatCommands, runChatCommand } from './acp-commands.js'
 import { expandCommand, findCommands } from './custom-commands.js'
 
 export const ACP_PROTOCOL_VERSION = 1
@@ -45,6 +46,8 @@ interface Open {
   spec?: string
   sessions: Sessions
   meta: { id: string; started: string; title: string }
+  // a command that works on the conversation itself (/compact) is running
+  busy?: boolean
 }
 
 // The file change of an edit as ACP diff content
@@ -149,13 +152,12 @@ export function runAcp(opts: AcpOptions): Promise<void> {
     return answer
   }
 
-  // the user's own slash commands, so the client can offer them
+  // the slash commands, so the client can offer them: the user's own first; _meta.group tells them apart
   const announceCommands = (sessionId: string, o: Open): void => {
-    const list = findCommands(o.agent.root)
-    if (!list.length) return
+    const list = [...findCommands(o.agent.root).map((c) => ({ ...c, group: 'own' })), ...chatCommands().map((c) => ({ ...c, group: 'command' }))]
     notify(sessionId, {
       sessionUpdate: 'available_commands_update',
-      availableCommands: list.map((c) => ({ name: c.name.slice(1), description: c.description, ...(c.args ? { input: { hint: c.args } } : {}) })),
+      availableCommands: list.map((c) => ({ name: c.name.slice(1), description: c.description, ...(c.args ? { input: { hint: c.args } } : {}), _meta: { group: c.group } })),
     })
   }
 
@@ -163,6 +165,11 @@ export function runAcp(opts: AcpOptions): Promise<void> {
     currentModeId: o.agent.mode,
     availableModes: MODES.map((m) => ({ id: m, name: MODE_NAME[m], description: MODE_LABEL[m] })),
   })
+
+  // 0 = the size of the window is not known
+  const tellContext = (sessionId: string, o: Open): void => {
+    if (o.agent.context) notify(sessionId, { sessionUpdate: 'usage_update', used: o.agent.context, size: o.agent.contextWindow ?? 0 })
+  }
 
   const prompt = async (sessionId: string, o: Open, text: string, images: ImagePart[] = []): Promise<Json> => {
     if (!o.meta.title) o.meta.title = text.slice(0, 80)
@@ -267,7 +274,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
       cancelHooks.delete(sessionId)
       save(o)
     }
-    if (o.agent.context) notify(sessionId, { sessionUpdate: 'usage_update', used: o.agent.context, size: 0 })
+    tellContext(sessionId, o)
     if (failure && !cancelled) throw Object.assign(new Error(failure), { code: -32000 })
     return { stopReason: cancelled ? 'cancelled' : 'end_turn' }
   }
@@ -316,10 +323,24 @@ export function runAcp(opts: AcpOptions): Promise<void> {
         const id = String(params.sessionId ?? '')
         const o = sessions.get(id)
         if (!o) throw Object.assign(new Error(`Unknown session ${id}`), { code: -32602 })
-        if (o.agent.running) throw Object.assign(new Error('A prompt is already running in this session'), { code: -32000 })
+        if (o.agent.running || o.busy) throw Object.assign(new Error('A prompt is already running in this session'), { code: -32000 })
         let text = promptText(params.prompt)
         const own = /^\/(\S+)/.exec(text) && findCommands(o.agent.root).find((c) => c.name === text.split(/\s+/)[0])
         if (own) text = expandCommand(own, text.slice(own.name.length).trim())
+        else if (text.startsWith('/')) {
+          o.busy = true
+          try {
+            const result = await runChatCommand(o.agent, text, o.meta.title)
+            if (result && 'text' in result) {
+              notify(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: result.text } })
+              if (/^\/(undo|compact)\b/.test(text)) save(o)
+              return { stopReason: 'end_turn' }
+            }
+            if (result) text = result.prompt
+          } finally {
+            o.busy = false
+          }
+        }
         return prompt(id, o, text, promptImages(params.prompt))
       }
       case 'session/set_model': {
@@ -328,9 +349,7 @@ export function runAcp(opts: AcpOptions): Promise<void> {
         if (!o) throw Object.assign(new Error(`Unknown session ${id}`), { code: -32602 })
         const next = await open(o.agent.cwd, id, o.meta, String(params.modelId ?? ''))
         if ('error' in next) throw Object.assign(new Error(next.error), { code: -32000 })
-        next.agent.messages = o.agent.messages
-        next.agent.mode = o.agent.mode
-        next.agent.todos = o.agent.todos
+        next.agent.takeOver(o.agent)
         // keep the connected MCP servers (the app's among them)
         void next.agent.mcp?.close()
         next.agent.mcp = o.agent.mcp

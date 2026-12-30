@@ -55,7 +55,7 @@ commits are scanned for secrets, and the agent keeps short notes about your proj
 
 ```bash
 # Linux and macOS
-curl -fsSL https://opencognit.com/install.sh | sh
+curl -fsSL https://opencognit.com/cli.sh | sh
 
 # Windows (PowerShell)
 irm https://opencognit.com/install.ps1 | iex
